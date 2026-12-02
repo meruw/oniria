@@ -2,6 +2,12 @@
 
 Newest entries first.
 
+## 2026-12-02: a website
+
+The game has a home page now, in `site/`, published to GitHub Pages by `.github/workflows/pages.yml` (which copies the screenshots from `docs/img` next to it). It uses the game's own colours (cream paper, cocoa ink, coral, one colour per action), its pixel lettering for headings, cat ears on every title and card, and turns into the evening sky in dark mode. At the top there is a tiny playable version: one endless little song synthesized with the Web Audio API, with a chart written to match it, so the kick is a log, the snare is yarn, the open hi-hat is a butterfly and each phrase opens with a bell. Presses are judged against the audio clock through `getOutputTimestamp`, with the game's own windows and pentatonic hit sounds. Adding `?watch` to the address lets the cat play by itself.
+
+**Not verified:** how the toy feels to a person, and on real phones (it was checked in a phone-sized window).
+
 ## 2026-12-02: more in time, more fun
 
 Five things aimed at playing in time and wanting to keep going.

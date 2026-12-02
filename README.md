@@ -4,6 +4,8 @@ A cozy, low-poly rhythm game. Give it a song and a cat takes a walk along a path
 
 Native C++ with [raylib](https://www.raylib.com/). Open source under the MIT license.
 
+**Website:** [meruw.github.io/oniria](https://meruw.github.io/oniria/), with a tiny version you can play in the browser.
+
 ![The song shelf](docs/img/menu.png)
 
 | Blossom garden | Seaside |
@@ -290,6 +292,7 @@ build.bat, build.sh   Windows and Linux builds
 .github/workflows/    automatic builds and releases
 scripts/              dependency download
 docs/                 design notes and devlog
+site/                 the website, published to GitHub Pages
 ```
 
 ## Credits

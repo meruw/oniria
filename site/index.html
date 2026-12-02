@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ONIRIA · a cozy walk through your music</title>
+  <meta name="description" content="A cozy low-poly rhythm game. Give it any song and a little cat takes a walk along a path built from it. Free and open source.">
+  <meta property="og:title" content="ONIRIA · a cozy walk through your music">
+  <meta property="og:description" content="Give it any song and a little cat takes a walk along a path built from it. Free and open source.">
+  <meta property="og:image" content="https://meruw.github.io/oniria/img/blossom.png">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#f08090">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&family=Pixelify+Sans:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="sky" aria-hidden="true"></div>
+
+  <header class="nav">
+    <a class="nav-logo" href="#top" aria-label="ONIRIA, back to the top">
+      <span class="logo-cat" aria-hidden="true"></span>ONIRIA
+    </a>
+    <nav aria-label="Sections">
+      <a href="#try">Try it</a>
+      <a href="#play">How it plays</a>
+      <a href="#places">Places</a>
+      <a href="#cats">Cats</a>
+      <a href="#get">Download</a>
+      <a class="nav-gh" href="https://github.com/meruw/oniria">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-text">
+        <p class="pill">free &amp; open source · made with love and raylib</p>
+        <h1 class="title"><span class="ears" aria-hidden="true"></span>ONIRIA</h1>
+        <p class="tagline">a cozy walk through your music</p>
+        <p class="lede">Give it any song and a little cat takes a walk along a path built from it. Every beat puts something on the path to play with: logs to hop, yarn to bat, butterflies to swat and bells to ring. The afternoon turns into night by the time the music ends.</p>
+        <div class="cta">
+          <a class="btn btn-main" href="https://github.com/meruw/oniria/releases/latest">
+            <span class="paw" aria-hidden="true"></span>Download for Windows
+          </a>
+          <a class="btn btn-soft" href="#try">Try a tiny version here</a>
+        </div>
+        <ul class="facts">
+          <li>Your own songs: MP3, OGG, WAV, FLAC</li>
+          <li>One 1.2 MB file, nothing to install</li>
+          <li>No ads, no accounts, nothing to buy</li>
+        </ul>
+      </div>
+      <figure class="hero-shot">
+        <div class="frame tilt-r">
+          <img src="img/blossom.png" alt="The orange tabby cat batting a ball of yarn on a pink path through a blossom garden, with a rainbow and a CATNIP TIME banner" width="1280" height="720">
+        </div>
+        <span class="sticker s1" aria-hidden="true">purrfect!</span>
+        <span class="sticker s2" aria-hidden="true">x36</span>
+        <span class="float heart h1" aria-hidden="true"></span>
+        <span class="float heart h2" aria-hidden="true"></span>
+        <span class="float star st1" aria-hidden="true"></span>
+        <span class="float star st2" aria-hidden="true"></span>
+      </figure>
+    </section>
+
+    <div class="wave" aria-hidden="true"></div>
+
+    <!-- Toy -->
+    <section id="try" class="band band-pink">
+      <div class="inner">
+        <h2 class="h"><span class="h-ears" aria-hidden="true"></span>Try a tiny version</h2>
+        <p class="sub">A little taste of the game, right here. Press <kbd>D</kbd> <kbd>F</kbd> <kbd>J</kbd> <kbd>K</kbd> (or tap the buttons) when each thing reaches the glowing spot under the cat. The real game builds the path from your own songs.</p>
+        <div class="toy" id="toy">
+          <canvas id="toy-canvas" width="960" height="320" style="aspect-ratio: 3 / 1" aria-label="A small rhythm game: things move along a path towards a cat"></canvas>
+          <div class="toy-hud" aria-live="polite">
+            <span>score <b id="toy-score">0</b></span>
+            <span>streak <b id="toy-streak">0</b></span>
+            <span id="toy-judge" class="judge"></span>
+          </div>
+          <button class="toy-start" id="toy-start" type="button">
+            <span class="paw" aria-hidden="true"></span>Start the walk <small>(sound on)</small>
+          </button>
+          <div class="toy-keys" role="group" aria-label="Actions">
+            <button type="button" data-lane="0" class="k k-hop"><b>D</b>hop</button>
+            <button type="button" data-lane="1" class="k k-bat"><b>F</b>bat</button>
+            <button type="button" data-lane="2" class="k k-swat"><b>J</b>swat</button>
+            <button type="button" data-lane="3" class="k k-ring"><b>K</b>ring</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it plays -->
+    <section id="play" class="inner section">
+      <h2 class="h"><span class="h-ears" aria-hidden="true"></span>How it plays</h2>
+      <p class="sub">The cat walks by itself. Things appear on the path in time with the music, and each kind has its own key. Each sound has its key too: kick drums are logs, snares are yarn, hi-hats are butterflies.</p>
+      <div class="cards4">
+        <article class="card c-hop">
+          <div class="card-key">D</div>
+          <div class="icon i-log" aria-hidden="true"></div>
+          <h3>Hop</h3>
+          <p>over logs lying across the path. Deep thumps, like the kick drum.</p>
+        </article>
+        <article class="card c-bat">
+          <div class="card-key">F</div>
+          <div class="icon i-yarn" aria-hidden="true"></div>
+          <h3>Bat</h3>
+          <p>balls of yarn. Sharp cracks, like the snare. Hold long yarn to reel in its thread.</p>
+        </article>
+        <article class="card c-swat">
+          <div class="card-key">J</div>
+          <div class="icon i-fly" aria-hidden="true"></div>
+          <h3>Swat</h3>
+          <p>at butterflies. Light sounds, like hi-hats, from Playful up.</p>
+        </article>
+        <article class="card c-ring">
+          <div class="card-key">K</div>
+          <div class="icon i-bell" aria-hidden="true"></div>
+          <h3>Ring</h3>
+          <p>bellflowers arching over the path, once a phrase on Zoomies.</p>
+        </article>
+      </div>
+
+      <div class="duo">
+        <figure class="frame tilt-l">
+          <img src="img/long-note.png" alt="Long yarn with a thread trailing behind it" loading="lazy" width="1280" height="720">
+          <figcaption>Long yarn: keep the key down while the cat reels the thread in.</figcaption>
+        </figure>
+        <div class="bubble-list">
+          <h3>Three moods</h3>
+          <ul class="moods">
+            <li><span class="mood m1">Cozy</span> hop and bat only</li>
+            <li><span class="mood m2">Playful</span> butterflies join in</li>
+            <li><span class="mood m3">Zoomies</span> all four, sometimes two at once</li>
+          </ul>
+          <h3>Streaks make the walk happier</h3>
+          <p>The cat prances and blushes, flowers spring up, lamps come on, petals drift and eventually a rainbow comes out. Fill the green gauge for <b>catnip time</b>: eight bars of double points and a trail of sparkles.</p>
+          <p class="tiny">New here? <b>How to play</b> on the song shelf is a guided walk, one key at a time.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Song to path -->
+    <section class="band band-cream">
+      <div class="inner">
+        <h2 class="h"><span class="h-ears" aria-hidden="true"></span>Any song becomes a walk</h2>
+        <p class="sub">There are no hand-made levels. Your song is listened to on your own computer, in about a tenth of a second per minute of music, and nothing is uploaded anywhere.</p>
+        <ol class="steps">
+          <li><span class="num">1</span><h3>Listening</h3><p>It finds the beat, the bars, which bars repeat, and the song's key, so the hit sounds play in tune with it.</p></li>
+          <li><span class="num">2</span><h3>Charting</h3><p>Kicks, snares and hi-hats land on the beat grid and become logs, yarn and butterflies. Busier bars ask for more.</p></li>
+          <li><span class="num">3</span><h3>Walking</h3><p>The path's hills follow how loud the song is, the places change about every half minute, and the sky follows the song from afternoon to night.</p></li>
+        </ol>
+        <p class="tiny center">Curious? The whole recipe is in <a href="https://github.com/meruw/oniria/blob/main/docs/how-it-works.md">how it works</a>.</p>
+      </div>
+    </section>
+
+    <!-- Places -->
+    <section id="places" class="inner section">
+      <h2 class="h"><span class="h-ears" aria-hidden="true"></span>Fifteen places to wander</h2>
+      <p class="sub">Five places, each in three variations: meadows, blossom gardens, autumn woods, snowy villages and the seaside. Each one sends you a postcard the first time you pass through.</p>
+      <div class="gallery">
+        <figure class="polaroid"><img src="img/lantern-festival.png" alt="A lantern festival with stalls at dusk" loading="lazy" width="1280" height="720"><figcaption>Lantern festival</figcaption></figure>
+        <figure class="polaroid"><img src="img/seaside.png" alt="A beach with umbrellas and sandcastles" loading="lazy" width="1280" height="720"><figcaption>Seaside</figcaption></figure>
+        <figure class="polaroid"><img src="img/autumn.png" alt="Deep autumn woods" loading="lazy" width="1280" height="720"><figcaption>Autumn woods</figcaption></figure>
+        <figure class="polaroid"><img src="img/snow.png" alt="A snowy village of cabins and snowmen" loading="lazy" width="1280" height="720"><figcaption>Snowy village</figcaption></figure>
+        <figure class="polaroid"><img src="img/pumpkin-patch.png" alt="A pumpkin patch watched by a scarecrow" loading="lazy" width="1280" height="720"><figcaption>Pumpkin patch</figcaption></figure>
+        <figure class="polaroid"><img src="img/harbour.png" alt="A harbour with a pier and a lighthouse" loading="lazy" width="1280" height="720"><figcaption>Harbour</figcaption></figure>
+        <figure class="polaroid"><img src="img/riverside.png" alt="A riverside with ducks and wooden bridges" loading="lazy" width="1280" height="720"><figcaption>Riverside</figcaption></figure>
+        <figure class="polaroid"><img src="img/album.png" alt="The postcard album" loading="lazy" width="1280" height="720"><figcaption>The postcard album</figcaption></figure>
+      </div>
+    </section>
+
+    <!-- Cats -->
+    <section id="cats" class="band band-pink">
+      <div class="inner">
+        <h2 class="h"><span class="h-ears" aria-hidden="true"></span>Seven kittens and a wardrobe</h2>
+        <p class="sub">Every walk pays fish and experience. Spend the fish on hats, scarves and balloons, and level up to meet new cats. Nothing is random and nothing costs real money.</p>
+        <ul class="chips">
+          <li><span class="coat" style="--c1:#f2a04e;--c2:#fff3e0"></span>Mango</li>
+          <li><span class="coat" style="--c1:#3a3340;--c2:#ffffff"></span>Domino</li>
+          <li><span class="coat" style="--c1:#e8964a;--c2:#3a3340"></span>Mochi</li>
+          <li><span class="coat" style="--c1:#f3e6d2;--c2:#6b4a3e"></span>Luna</li>
+          <li><span class="coat" style="--c1:#8e9cb0;--c2:#b8c4d4"></span>Pebble</li>
+          <li><span class="coat" style="--c1:#ffffff;--c2:#f6e8ee"></span>Cloud</li>
+          <li><span class="coat" style="--c1:#2a2430;--c2:#4a3f52"></span>Midnight</li>
+        </ul>
+        <div class="trio crop">
+          <figure class="frame tilt-l"><img src="img/wardrobe-crown.png" alt="A cat wearing a flower crown" loading="lazy" width="1280" height="720"><figcaption>Flower crown</figcaption></figure>
+          <figure class="frame"><img src="img/wardrobe-balloon.png" alt="A cat with a beanie, a scarf and a balloon" loading="lazy" width="1280" height="720"><figcaption>Beanie, scarf and balloon</figcaption></figure>
+          <figure class="frame tilt-r"><img src="img/wardrobe-backpack.png" alt="A cat with a straw hat, a scarf and a backpack" loading="lazy" width="1280" height="720"><figcaption>Straw hat and backpack</figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Home -->
+    <section class="inner section">
+      <h2 class="h"><span class="h-ears" aria-hidden="true"></span>A little room of its own</h2>
+      <p class="sub">Between walks the cat lives at home. It naps in its bed (a cardboard box, at first, which every cat prefers anyway), plays with its toys and watches the window. Pet it and it purrs; give it a treat and it trots to its bowl.</p>
+      <div class="trio crop">
+        <figure class="frame tilt-r"><img src="img/home.png" alt="The cat napping in its room" loading="lazy" width="1280" height="720"><figcaption>Nap time</figcaption></figure>
+        <figure class="frame"><img src="img/room-play.png" alt="The cat playing with a toy" loading="lazy" width="1280" height="720"><figcaption>Play time</figcaption></figure>
+        <figure class="frame tilt-l"><img src="img/room-treat.png" alt="The cat eating a treat from its bowl" loading="lazy" width="1280" height="720"><figcaption>Treat time</figcaption></figure>
+      </div>
+    </section>
+
+    <!-- Kind to players -->
+    <section class="band band-cream">
+      <div class="inner">
+        <h2 class="h"><span class="h-ears" aria-hidden="true"></span>Kind to every player</h2>
+        <div class="kind">
+          <ul class="checks">
+            <li><b>Practise any part</b> of a song on a loop, at full, three-quarter or half speed.</li>
+            <li><b>See your timing</b>: every hit as a dot, early or late, and a one-click fix for the audio offset.</li>
+            <li><b>Calibrate by ear</b> for your headphones, Bluetooth included.</li>
+            <li><b>Any four keys</b>, one-handed layouts and gamepad support.</li>
+            <li><b>High contrast</b> mode with clear badges on everything to answer.</li>
+            <li><b>Calmer screen</b>: camera and effects can be still, gentle or full.</li>
+            <li><b>English and Spanish.</b></li>
+          </ul>
+          <figure class="frame tilt-r"><img src="img/timing.png" alt="The timing page with a dot for every hit" loading="lazy" width="1280" height="720"><figcaption>How the timing went</figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download -->
+    <section id="get" class="inner section">
+      <h2 class="h"><span class="h-ears" aria-hidden="true"></span>Get ONIRIA</h2>
+      <div class="get">
+        <article class="get-card">
+          <div class="get-icon win" aria-hidden="true"></div>
+          <h3>Windows</h3>
+          <p>Download the zip, unpack it and open <code>oniria.exe</code>. It is a single file with nothing to install.</p>
+          <a class="btn btn-main" href="https://github.com/meruw/oniria/releases/latest"><span class="paw" aria-hidden="true"></span>Latest release</a>
+          <p class="tiny">The newest build of every change is also on the <a href="https://github.com/meruw/oniria/actions/workflows/build.yml">Actions</a> page.</p>
+        </article>
+        <article class="get-card">
+          <div class="get-icon src" aria-hidden="true"></div>
+          <h3>Build it yourself</h3>
+          <p>On Windows, with Visual Studio 2022 and its C++ workload:</p>
+          <pre><code>build.bat</code></pre>
+          <p>On Linux (experimental), with g++, curl and the X11 and OpenGL packages:</p>
+          <pre><code>sh build.sh</code></pre>
+          <a class="btn btn-soft" href="https://github.com/meruw/oniria">Source on GitHub</a>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="walker" aria-hidden="true"><span class="logo-cat"></span></div>
+    <p>ONIRIA is free and open source under the <a href="https://github.com/meruw/oniria/blob/main/LICENSE">MIT license</a>.</p>
+    <p>Made with <a href="https://www.raylib.com/">raylib</a> and <a href="https://github.com/mackron/dr_libs">dr_flac</a>. Read the <a href="https://github.com/meruw/oniria/blob/main/docs/devlog.md">devlog</a>.</p>
+  </footer>
+
+  <script src="toy.js"></script>
+</body>
+</html>
