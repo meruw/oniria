@@ -639,6 +639,19 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
     std::vector<float> coarse(nf * (size_t)kCoarse, 0.0f);
 
     std::vector<float> re(kFftSize), im(kFftSize), prev(kFftHalf, 0.0f);
+
+    // Pitch class of each bin, where bins are narrow enough to tell
+    // semitones apart (400 Hz to 4 kHz); -1 elsewhere. Only spectral peaks
+    // count, so a tone's spread into the bins beside it does not.
+    std::vector<int8_t> pitchClass(kFftHalf, -1);
+    std::vector<float> mags(kFftHalf, 0.0f);
+    for (int k = 1; k < kFftHalf; k++) {
+        const double hz = k * binHz;
+        if (hz < 400.0 || hz > 4000.0) continue;
+        const int midi = (int)std::lround(12.0 * std::log2(hz / 440.0)) + 69;
+        pitchClass[k] = (int8_t)(midi % 12);
+    }
+    double chroma[12] = {};
     for (size_t f = 0; f < nf; f++) {
         // Slide the window along: keep the overlap, mix down only the new samples.
         const size_t start = f * (size_t)hop;
@@ -666,7 +679,9 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
         for (int b = 0; b < 3; b++) {
             float fl = 0.0f, en = 0.0f;
             for (int k = edges[b]; k < edges[b + 1]; k++) {
-                const float m = std::log1p(std::sqrt(re[k] * re[k] + im[k] * im[k]));
+                const float mag = std::sqrt(re[k] * re[k] + im[k] * im[k]);
+                const float m = std::log1p(mag);
+                mags[(size_t)k] = mag;
                 const float d = m - prev[k];
                 prev[k] = m;
                 en += m;
@@ -677,6 +692,9 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
             energy[b][f] = en;
         }
         centroid[f] = centTotal > 0.0f ? centSum / centTotal : 0.0f;
+        for (int k = 2; k + 1 < kFftHalf; k++)
+            if (pitchClass[(size_t)k] >= 0 && mags[(size_t)k] > mags[(size_t)k - 1] && mags[(size_t)k] >= mags[(size_t)k + 1])
+                chroma[pitchClass[(size_t)k]] += mags[(size_t)k];
     }
 
     // Onset candidates: local maxima of each band's flux that stand out from the local average.
@@ -728,6 +746,33 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
         const float ref = std::max(1e-6f, Percentile(energy[b], 0.95));
         dst[b]->resize(nf);
         for (size_t i = 0; i < nf; i++) (*dst[b])[i] = std::min(1.3f, energy[b][i] / ref);
+    }
+
+    // ---- Key ----
+    // The usual key-finding method (Krumhansl and Kessler's profiles): the
+    // pitch-class profile is compared with every major and minor key and the
+    // best correlation wins.
+    {
+        static const double kMajor[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
+        static const double kMinor[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+        auto correlate = [&](const double* profile, int tonic) {
+            double mx = 0, my = 0;
+            for (int i = 0; i < 12; i++) { mx += chroma[(tonic + i) % 12]; my += profile[i]; }
+            mx /= 12; my /= 12;
+            double sxy = 0, sxx = 0, syy = 0;
+            for (int i = 0; i < 12; i++) {
+                const double x = chroma[(tonic + i) % 12] - mx, y = profile[i] - my;
+                sxy += x * y; sxx += x * x; syy += y * y;
+            }
+            return sxx > 0 && syy > 0 ? sxy / std::sqrt(sxx * syy) : 0.0;
+        };
+        double best = -2.0;
+        for (int tonic = 0; tonic < 12; tonic++)
+            for (int minor = 0; minor < 2; minor++) {
+                const double r = correlate(minor ? kMinor : kMajor, tonic);
+                if (r > best) { best = r; out.keyTonic = tonic; out.keyMinor = minor != 0; }
+            }
+        out.keyConfidence = (float)best;
     }
 
     // ---- Beat grid ----

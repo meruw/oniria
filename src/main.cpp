@@ -616,6 +616,29 @@ static Swoosh gSwoosh;
 static double gSongNow = 0.0;   // song time of the frame being drawn
 
 // End-to-end test (--robot): a thread presses real keys, the game logs what it measured.
+// The hit sounds are written in C; songs in another key move them to it, so
+// the notes a streak plays fit the music.
+static int   gKeyShift = 0;
+static const char* kKeyName[2][12] = {
+    { "C major", "C# major", "D major", "E flat major", "E major", "F major", "F# major", "G major", "A flat major", "A major", "B flat major", "B major" },
+    { "C minor", "C# minor", "D minor", "E flat minor", "E minor", "F minor", "F# minor", "G minor", "G# minor", "A minor", "B flat minor", "B minor" },
+};
+static float HitPitch(float semitones) { return semitones + (float)gKeyShift; }
+
+// Timing feedback: the last few hits, early or late.
+struct HitMark { float error, at; };   // note time minus press time (positive = early), and when it happened
+static HitMark gHitMarks[16];
+static int     gNextHitMark = 0;
+static float   gLastError = 0.0f;
+
+// Catnip time: a gauge fills with good hits; full, it gives eight bars of
+// double points and an even livelier world.
+static float  gCatnip = 0.0f;           // 0..1
+static double gCatnipUntil = -1.0;      // song time it lasts until
+static float  gCatnipStart = -9.0f;     // when it began (animation time), for the banner
+static int    gCatnipCount = 0;
+static bool   CatnipOn(double t) { return t < gCatnipUntil; }
+
 static FILE* gLog = nullptr;
 static std::atomic<int> gRobotBackTo{ -1 };   // set when the lesson rewinds: the note the robot should go back to
 static std::vector<float> gRobotPlan;   // per note: how late the robot means to be, in seconds; NaN = miss it on purpose
@@ -2461,6 +2484,10 @@ static void FinishLoad()
     gSongPath = gJob.path;
     gSegStart = gJob.segStart;
     gSegName = gJob.segName;
+    {   // move the hit sounds to the song's key (its major scale, which a minor key shares with its relative major)
+        const int major = (gSong.keyTonic + (gSong.keyMinor ? 3 : 0)) % 12;
+        gKeyShift = gSong.keyConfidence >= 0.5f ? (major <= 6 ? major : major - 12) : 0;
+    }
     if (!gJob.note.empty()) gNotice = gJob.note;
     if (gSongPath == kWalkKey) gQueue.clear();
     gTutorial = gJobTutorial;
@@ -2565,6 +2592,11 @@ static void StartGame()
     for (Bloom& b : gBlooms) b.x = -1e9f;
     gStreak = gJoy = gJoyKick = 0.0f;
     gMilestoneAge = 9.0f;
+    gCatnip = 0.0f;
+    gCatnipUntil = -1.0;
+    gCatnipStart = -9.0f;
+    gCatnipCount = 0;
+    for (HitMark& m : gHitMarks) m.at = -99.0f;
     gBloomMark = (float)(-kLeadIn) * kScrollBase * gCfg.speed;
     for (Impact& hit : gImpacts) hit.age = 9.0f;
     gRig = CameraRig();
@@ -2703,7 +2735,29 @@ static void Judge(int note, double error, double t)
     gCount[j]++;
     gCombo++;
     gMaxCombo = std::max(gMaxCombo, gCombo);
-    gScore += (int)std::lround(kPoints[j] * (1.0 + std::min(gCombo, 100) * 0.02));
+    const bool catnip = CatnipOn(t);
+    gScore += (int)std::lround(kPoints[j] * (1.0 + std::min(gCombo, 100) * 0.02) * (catnip ? 2.0 : 1.0));
+    gHitMarks[gNextHitMark++ % 16] = HitMark{ (float)error, gScene.time };
+    gLastError = (float)error;
+    if (!catnip && !gTutorial) {
+        gCatnip = std::min(1.0f, gCatnip + (j == J_PERFECT ? 1.0f / 32.0f : j == J_GREAT ? 1.0f / 64.0f : 0.0f));
+        if (gCatnip >= 1.0f) {
+            // Eight bars from here, or sixteen seconds without a beat grid.
+            double until = t + 16.0;
+            const auto& bars = gSong.bars;
+            if (bars.size() > 2) {
+                const size_t at = (size_t)(std::upper_bound(bars.begin(), bars.end(), t) - bars.begin());
+                until = at + 8 < bars.size() ? bars[at + 8] : gSong.duration;
+            }
+            gCatnipUntil = until;
+            gCatnipStart = gScene.time;
+            gCatnip = 0.0f;   // it fills again from nothing
+            gCatnipCount++;
+            PlaySfx(SFX_MILESTONE, HitPitch(0.0f) + 12.0f, 0.9f);
+            KickCamera(0.0f, 0.0f, 0.0f, 38.0f);
+            if (gLog) fprintf(gLog, "catnip: gauge full at %.2f s, double points until %.2f s\n", t, until);
+        }
+    }
     gStreak += j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.6f : 0.3f;
     gJudgeKind = j;
     gJudgeAge = 0.0f;
@@ -2729,7 +2783,7 @@ static void Judge(int note, double error, double t)
     Burst(at, colour, j == J_PERFECT ? 8 : j == J_GREAT ? 6 : 4);
 
     // Each action has its own instrument, and the note climbs with the streak.
-    const float semitones = SfxStreakSemitones(gCombo);
+    const float semitones = HitPitch(SfxStreakSemitones(gCombo));
     PlaySfx(SFX_HOP + action, semitones, j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.75f : 0.5f);
 
     // The camera answers each action differently: it bounces with a hop,
@@ -2780,7 +2834,7 @@ static void Judge(int note, double error, double t)
     if (gCombo == 10 || gCombo == 25 || gCombo == 50 || (gCombo >= 100 && gCombo % 50 == 0)) {
         gMilestone = gCombo;
         gMilestoneAge = 0.0f;
-        PlaySfx(SFX_MILESTONE);
+        PlaySfx(SFX_MILESTONE, HitPitch(0.0f));
         KickCamera(0.0f, 0.0f, 0.0f, 42.0f);   // lean in for the big moments
         Celebrate(Vector3{ gScene.worldX + 0.4f, PathHeight(gScene.worldX) + 1.4f, 0.2f }, 10, 8);
     }
@@ -2793,6 +2847,7 @@ static void Miss(int note, double t)
     gCount[J_MISS]++;
     gCombo = 0;
     gStreak = 0.0f;
+    if (!CatnipOn(t)) gCatnip = std::max(0.0f, gCatnip - 0.1f);
     gJudgeKind = J_MISS;
     gJudgeAge = 0.0f;
     CatDo(ACT_STUMBLE);
@@ -2953,7 +3008,7 @@ static void UpdatePlaying(double t)
             gHoldsDone++;
             gStreak += 0.5f;
             gJoyKick = 1.0f;
-            PlaySfx(SFX_TWINKLE, 7.0f, 1.0f);
+            PlaySfx(SFX_TWINKLE, HitPitch(7.0f), 1.0f);
             Burst(at, kActionColor[ACT_BAT], 8);
             AddRing(at, kActionColor[ACT_BAT], 1.1f, 0.5f, true);
             if (gLog) fprintf(gLog, "hold  note %3d  kept down for the whole %.2f s -> bonus\n", gHoldNote, HoldOf(gHoldNote));
@@ -2968,7 +3023,7 @@ static void UpdatePlaying(double t)
             gScore += 12;
             Burst(at, kActionColor[ACT_BAT], 1);
             const int step = (int)((t - from) / 0.3);
-            if (((int)((t - from) / 0.15) & 1) == 0) PlaySfx(SFX_TWINKLE, (float)(step * 2), 0.3f);
+            if (((int)((t - from) / 0.15) & 1) == 0) PlaySfx(SFX_TWINKLE, HitPitch(SfxStreakSemitones(step)), 0.3f);
         }
     }
 
@@ -3095,6 +3150,19 @@ static void UpdateScene(float dt, double t)
     follow(s.mid, mid, 20.0f, 6.0f);
     follow(s.high, high, 25.0f, 9.0f);
     s.beat = std::max(s.beat * expf(-dt * 6.0f), pulse);
+    if (gState == ST_PLAYING && CatnipOn(t)) {   // catnip: a trail of sparkles behind the cat, and the edges glow pink on the beat
+        static float trail = 0.0f;
+        trail -= dt;
+        if (trail <= 0.0f) {
+            trail = 0.04f;
+            static const Vector3 kTrail[3] = { { 1.0f, 0.6f, 0.8f }, { 1.0f, 0.9f, 0.5f }, { 0.6f, 0.9f, 1.0f } };
+            const float x = s.worldX - 0.5f;
+            AddSpark(Vector3{ x, PathHeight(x) + 0.5f + Rand01() * 0.5f, (Rand01() - 0.5f) * 0.6f }, Vector3{ -1.0f, 0.3f + Rand01(), 0 }, kTrail[(int)(Rand01() * 3) % 3],
+                     0.6f, SPARK_STAR, 0.1f + Rand01() * 0.06f, 0.5f);
+        }
+        gEdgeColour = Vector3{ 1.0f, 0.55f, 0.75f };
+        gEdgePower = std::max(gEdgePower, 0.35f * s.beat);
+    }
     {   // and every beat of the grid gives it a nudge, the first of a bar a stronger one
         static double lastBeat = -1.0;
         const double beat = gState == ST_PLAYING ? BeatPos(t) : -1.0;
@@ -3125,7 +3193,7 @@ static void UpdateScene(float dt, double t)
 
     // Happiness follows the streak: it builds with every hit and drains fast after a miss.
     float joyTarget = gJoy;
-    if (gState == ST_PLAYING) joyTarget = 1.0f - expf(-gStreak / 18.0f);
+    if (gState == ST_PLAYING) joyTarget = CatnipOn(t) ? 1.0f : 1.0f - expf(-gStreak / 18.0f);
     else if (gState == ST_RESULTS) joyTarget = gEndJoy;
     else if (gState == ST_WARDROBE) joyTarget = 0.5f;   // dressing up is fun
     else if (gState == ST_HOME) joyTarget = RoomMood();
@@ -4122,6 +4190,26 @@ static void DrawSparksAndShadows()
         }
     }
     gSwoosh.count = 0;
+    // Approach rings: the next things to answer each have a ring that closes
+    // on the spot of light, reaching it exactly when the thing should be hit.
+    if (PathFollowsSong() && gChart && gState != ST_RESULTS) {
+        const float px = catX + kReach;
+        const double lead = std::clamp(gSong.bpm > 0.0 ? 60.0 / gSong.bpm : 0.5, 0.4, 0.75);
+        const int total = (int)gChart->time.size();
+        int shown = 0;
+        double lastTime = -1.0;
+        for (int i = gHead; i < total && shown < 2; i++) {
+            if (gNoteState[i]) continue;
+            const double dt = gChart->time[i] - gSongNow;
+            if (dt > lead) break;
+            if (dt < -0.05 || gChart->time[i] == lastTime) continue;
+            lastTime = gChart->time[i];
+            const float k = (float)std::clamp(dt / lead, 0.0, 1.0);
+            const Vector3 col = Mix(kActionColor[gNoteAction[i]], Vector3{ 1, 1, 1 }, 0.35f);
+            DrawShape(sRing, Place(Vector3{ px, PathHeight(px) + 0.05f, 0 }, 0.5f + 1.9f * k), col, 1.0f, 0.2f + 0.55f * (1.0f - k));
+            shown++;
+        }
+    }
     // A soft spot of light on the path marks where things should be answered.
     if (PathFollowsSong()) {
         const float px = catX + kReach;
@@ -5313,7 +5401,8 @@ static void DrawReady()
 
     Text(Fit(gSongName, 20, inner).c_str(), cx, top + 12, 20, kCocoa, 1, false);
     const int secs = (int)gSong.duration;
-    Text(gSong.bpm > 0.0 ? TextFormat(L("%d:%02d  -  %.0f bpm  -  %d things on the path"), secs / 60, secs % 60, gSong.bpm, (int)gSong.charts[gCfg.diff].time.size())
+    Text(gSong.bpm > 0.0 ? TextFormat(L("%d:%02d  -  %.0f bpm, %s  -  %d things on the path"), secs / 60, secs % 60, gSong.bpm, L(kKeyName[gSong.keyMinor ? 1 : 0][gSong.keyTonic]),
+                                      (int)gSong.charts[gCfg.diff].time.size())
                          : TextFormat(L("%d:%02d  -  %d things on the path"), secs / 60, secs % 60, (int)gSong.charts[gCfg.diff].time.size()),
          cx, top + 38, 10, kCocoaSoft, 1, false);
     const SongEntry* entry = FindSong(gSongPath);
@@ -5371,13 +5460,29 @@ static void DrawHud(double t)
     DrawTriangle(Vector2{ fx + 1, fy - 2 }, Vector2{ fx + 4, fy - 2 }, Vector2{ fx + 3, fy - 6 }, kInk);
     DrawRectangle(px - 4, lineY - 3, 8, 6, kInk);
 
-    Text(TextFormat(L("%06d"), gScore), 10, 8, 20, kInk, 0);
+    Text(TextFormat(L("%06d"), gScore), 10, 8 - (int)lroundf(2.0f * gScene.beat), 20, kInk, 0);   // the score nods along to the beat
 
     // Mood: five hearts that fill as the streak grows.
     for (int i = 0; i < 5; i++) {
         const float fill = std::clamp(gJoy * 5.0f - i, 0.0f, 1.0f), cx0 = 17.0f + i * 14.0f, cy0 = 38.0f;
         Heart2(cx0, cy0, 4.5f, Color{ 30, 22, 44, 110 });
-        if (fill > 0.05f) Heart2(cx0, cy0 - (i == (int)(gJoy * 5.0f) ? 1.5f * gJoyKick : 0.0f), 4.5f * fill, Color{ 255, 130, 160, 255 });
+        if (fill > 0.05f) Heart2(cx0, cy0 - (i == (int)(gJoy * 5.0f) ? 1.5f * gJoyKick : 0.0f), (4.5f + 0.8f * gScene.beat) * fill, Color{ 255, 130, 160, 255 });
+    }
+
+    // The catnip gauge under the hearts; full, it drains over the eight bars of double points.
+    if (!gTutorial && gState != ST_RESULTS) {
+        const bool on = CatnipOn(t);
+        const float fill = on ? (float)std::clamp((gCatnipUntil - t) / std::max(1.0, gCatnipUntil - (t - (gScene.time - gCatnipStart))), 0.0, 1.0) : gCatnip;
+        const int gx = 10, gy = 48, gw = 66;
+        DrawRectangle(gx, gy, gw, 5, Color{ 30, 22, 44, 110 });
+        DrawRectangle(gx, gy, (int)(gw * fill), 5, on ? Color{ 255, 150, 200, 255 } : Color{ 150, 220, 140, 255 });
+        if (on) Text("x2", gx + gw + 6, gy - 3, 10, Color{ 255, 190, 220, 255 }, 0);
+        else if (gCatnip > 0.85f) Text("!", gx + gw + 6, gy - 3, 10, Color{ 190, 255, 180, (unsigned char)(150 + 100 * gScene.beat) }, 0);
+    }
+    if (gScene.time - gCatnipStart < 2.0f) {
+        const float age = gScene.time - gCatnipStart, fade = std::clamp((2.0f - age) / 0.5f, 0.0f, 1.0f);
+        static const Color kPinks[3] = { { 255, 190, 220, 255 }, { 255, 240, 170, 255 }, { 200, 240, 255, 255 } };
+        Text("CATNIP TIME!  x2", cx, 70 - (int)(10.0f * std::max(0.0f, 1.0f - age * 6.0f)), 20, Fade(kPinks[(int)(age * 10.0f) % 3], fade));
     }
 
     // Streak milestones get a banner.
@@ -5483,6 +5588,24 @@ static void DrawHud(double t)
         const float k = gJudgeAge / 0.5f;
         const int size = gJudgeKind == J_PERFECT && gJudgeAge < 0.12f ? 20 : 10;   // a perfect pops big for a moment
         Text(kNames[gJudgeKind], (int)p.x, (int)(p.y - 14 * k) - (size - 10) / 2, size, Fade(kColors[gJudgeKind], 1.0f - k * k));
+        if (gJudgeKind != J_PERFECT && gJudgeKind != J_MISS)   // and which way it was off
+            Text(gLastError > 0.0f ? "early" : "late", (int)p.x, (int)(p.y - 14 * k) + 11, 10, Fade(Color{ 255, 246, 230, 255 }, 0.8f * (1.0f - k * k)));
+    }
+    // The hit meter: where the last few hits landed, early to the left and late
+    // to the right of the middle, fading as they age.
+    if ((!gCfg.watch || gSimHuman) && gState == ST_PLAYING) {
+        const int mw = 120, mx = cx - mw / 2, my = gVH - 36;
+        const float scale = (mw / 2) / (float)kGood;
+        DrawRectangle(mx, my, mw, 3, Color{ 30, 22, 44, 120 });
+        DrawRectangle(cx - (int)(kGreat * scale), my, (int)(2 * kGreat * scale), 3, Color{ 120, 190, 240, 150 });
+        DrawRectangle(cx - (int)(kPerfect * scale), my, (int)(2 * kPerfect * scale), 3, Color{ 255, 220, 120, 200 });
+        DrawRectangle(cx, my - 3, 1, 9, kInk);
+        for (const HitMark& m : gHitMarks) {
+            const float age = gScene.time - m.at;
+            if (age > 3.0f) continue;
+            const int x = cx - (int)lroundf(std::clamp(m.error, -(float)kGood, (float)kGood) * scale);
+            DrawRectangle(x, my - 4, 2, 11, Fade(kInk, 0.9f * (1.0f - age / 3.0f)));
+        }
     }
     if (gCfg.watch) Text("WATCH MODE", cx, gPractice ? 46 : 24, 10, kSoft);
 }
@@ -6589,6 +6712,8 @@ static int AnalyzeFile(const char* path)
     int repeats = 0;
     for (int r : song.barRepeats) repeats += r >= 0;
     printf("%s: %.1f s, analyzed in %.0f ms\n", GetFileName(path), song.duration, took * 1000.0);
+    static const char* kNote[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    printf("key %s %s (correlation %.2f)\n", kNote[song.keyTonic], song.keyMinor ? "minor" : "major", song.keyConfidence);
     printf("tempo %.2f bpm, confidence %.2f, %d beats, %d bars (first at %.3f s), %d repeat an earlier bar\n",
            song.bpm, song.beatConfidence, (int)song.beats.size(), (int)song.bars.size(), song.bars.empty() ? 0.0 : song.bars[0], repeats);
     for (int d = 0; d < DIFF_COUNT; d++) {
@@ -6667,6 +6792,9 @@ static int SelfTest()
             for (size_t i = 0; i < song.beats.size(); i++) printf("  beat %3d %7.3f  err %+6.1f ms\n", (int)i, song.beats[i], (song.beats[i] - std::round(song.beats[i] / (grid * 4)) * grid * 4) * 1000.0);
             for (size_t i = 0; i < song.bars.size(); i++) printf("  bar %2d %7.3f energy %.2f repeats %d\n", (int)i, song.bars[i], song.barEnergy[i], song.barRepeats[i]);
         }
+        static const char* kNote[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        printf("key:   %s %s (correlation %.2f); the demo is in A minor, whose notes are C major's\n", kNote[song.keyTonic], song.keyMinor ? "minor" : "major", song.keyConfidence);
+        if ((song.keyTonic + (song.keyMinor ? 3 : 0)) % 12 != 0) { printf("key FAILED\n"); return 1; }
         if (std::fabs(song.bpm - 124.0) > 1.0 || barsOk != (int)song.bars.size()) { printf("beat grid FAILED\n"); return 1; }
     }
     for (int d = 0; d < DIFF_COUNT; d++) {
@@ -7020,6 +7148,8 @@ int main(int argc, char** argv)
                         gHitErrorCount ? gHitErrorSum / gHitErrorCount : 0.0, gHitErrorMax);
                 fprintf(gLog, "result: score %d, %d purrfect, %d nice, %d ok, %d miss, best streak %d, accuracy %.1f%%\n", gScore, gCount[0], gCount[1], gCount[2],
                         gCount[3], gMaxCombo, Accuracy() * 100.0f);
+                fprintf(gLog, "music: %s (correlation %.2f), hit sounds moved %+d semitones; catnip time %d time(s)\n", kKeyName[gSong.keyMinor ? 1 : 0][gSong.keyTonic],
+                        gSong.keyConfidence, gKeyShift, gCatnipCount);
                 fprintf(gLog, "pause and resume: %s\n", gRobotPauseSeen == 1 ? "paused when checked, then resumed" : gRobotPauseSeen == -1 ? "DID NOT PAUSE" : "not reached");
                 fprintf(gLog, "audio: %llu callbacks (%.0f per second), %.0f frames per second for a %d Hz stream\n", (unsigned long long)gAudioCallbacks.load(),
                         gAudioCallbacks.load() / played, gAudioFrames.load() / played, gPlayer.sampleRate.load());

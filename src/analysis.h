@@ -30,6 +30,12 @@ struct SongAnalysis {
     std::vector<int>    barRepeats;      // per bar: an earlier bar it sounds like, or -1
     double bpm = 0.0;
     float  beatConfidence = 0.0f;        // how clearly onsets fall on the beats (about 1 = not at all)
+
+    // The key, from how much of the song's energy falls on each of the twelve
+    // pitch classes. A minor key and its relative major share their notes.
+    int   keyTonic = 0;                  // 0 = C, 1 = C sharp, ... 11 = B
+    bool  keyMinor = false;
+    float keyConfidence = 0.0f;          // correlation with the key profile, -1..1
     double hop       = 0.008;
     double envOffset = 0.0;
     double duration  = 0.0;
