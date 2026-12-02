@@ -21,6 +21,15 @@ struct SongAnalysis {
     // Envelopes sampled every `hop` seconds; sample i describes time envOffset + i * hop.
     std::vector<float> low, mid, high;   // band loudness, roughly 0..1
     std::vector<float> pulse;            // bass onset strength, 0..1 (kick drum hits)
+
+    // Beat grid, in the same time base as the notes. Empty when the music has
+    // no steady pulse to follow; the charts then fall back to onsets alone.
+    std::vector<double> beats;           // every beat, in seconds
+    std::vector<double> bars;            // the first beat of every bar (four beats a bar)
+    std::vector<float>  barEnergy;       // per bar: how intense that part of the song is, 0..1 by rank
+    std::vector<int>    barRepeats;      // per bar: an earlier bar it sounds like, or -1
+    double bpm = 0.0;
+    float  beatConfidence = 0.0f;        // how clearly onsets fall on the beats (about 1 = not at all)
     double hop       = 0.008;
     double envOffset = 0.0;
     double duration  = 0.0;

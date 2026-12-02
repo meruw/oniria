@@ -15,6 +15,7 @@ enum Sfx {
     SFX_MISS,        // muted felt thud
     SFX_MILESTONE,   // music-box arpeggio for streak milestones
     SFX_CLICK,       // menu tick
+    SFX_PURR,        // a contented purr, for petting the cat at home
     SFX_COUNT
 };
 

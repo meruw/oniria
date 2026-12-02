@@ -7,6 +7,7 @@
 #include "rlgl.h"
 
 #include "analysis.h"
+#include "flac.h"
 #include "platform.h"
 #include "sfx.h"
 
@@ -20,6 +21,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -41,10 +43,30 @@ static const float  kCatSize     = 1.15f;
 
 // The four things the cat can do. Each one answers one kind of object on the path.
 enum Action { ACT_HOP, ACT_BAT, ACT_SWAT, ACT_RING, ACT_COUNT, ACT_STUMBLE = ACT_COUNT };
-static const char* kActionKey[ACT_COUNT]  = { "D", "F", "J", "K" };
 static const char* kActionName[ACT_COUNT] = { "hop", "bat", "swat", "ring" };
-static const int   kKeyA[ACT_COUNT] = { KEY_D, KEY_F, KEY_J, KEY_K };
-static const int   kKeyB[ACT_COUNT] = { KEY_LEFT, KEY_DOWN, KEY_UP, KEY_RIGHT };
+static const int   kKeyB[ACT_COUNT] = { KEY_LEFT, KEY_DOWN, KEY_UP, KEY_RIGHT };   // the arrow keys always work too
+
+// Keys the four actions can be given, each with the scan code the raw input
+// thread sees for it (keys are physical positions, named as on a US keyboard,
+// which is how raylib names them too). P, Esc and Enter stay free for pausing and menus.
+struct KeyInfo { int key, scan; const char* name; };
+static const KeyInfo kBindable[] = {
+    { KEY_A, 0x1E, "A" }, { KEY_B, 0x30, "B" }, { KEY_C, 0x2E, "C" }, { KEY_D, 0x20, "D" }, { KEY_E, 0x12, "E" }, { KEY_F, 0x21, "F" }, { KEY_G, 0x22, "G" },
+    { KEY_H, 0x23, "H" }, { KEY_I, 0x17, "I" }, { KEY_J, 0x24, "J" }, { KEY_K, 0x25, "K" }, { KEY_L, 0x26, "L" }, { KEY_M, 0x32, "M" }, { KEY_N, 0x31, "N" },
+    { KEY_O, 0x18, "O" }, { KEY_Q, 0x10, "Q" }, { KEY_R, 0x13, "R" }, { KEY_S, 0x1F, "S" }, { KEY_T, 0x14, "T" }, { KEY_U, 0x16, "U" }, { KEY_V, 0x2F, "V" },
+    { KEY_W, 0x11, "W" }, { KEY_X, 0x2D, "X" }, { KEY_Y, 0x15, "Y" }, { KEY_Z, 0x2C, "Z" },
+    { KEY_ONE, 0x02, "1" }, { KEY_TWO, 0x03, "2" }, { KEY_THREE, 0x04, "3" }, { KEY_FOUR, 0x05, "4" }, { KEY_FIVE, 0x06, "5" }, { KEY_SIX, 0x07, "6" },
+    { KEY_SEVEN, 0x08, "7" }, { KEY_EIGHT, 0x09, "8" }, { KEY_NINE, 0x0A, "9" }, { KEY_ZERO, 0x0B, "0" },
+    { KEY_SPACE, 0x39, "Space" }, { KEY_SEMICOLON, 0x27, ";" }, { KEY_APOSTROPHE, 0x28, "'" }, { KEY_COMMA, 0x33, "," }, { KEY_PERIOD, 0x34, "." },
+    { KEY_SLASH, 0x35, "/" }, { KEY_LEFT_BRACKET, 0x1A, "[" }, { KEY_RIGHT_BRACKET, 0x1B, "]" }, { KEY_MINUS, 0x0C, "-" }, { KEY_EQUAL, 0x0D, "=" },
+};
+static const KeyInfo* FindKey(int key)
+{
+    for (const KeyInfo& k : kBindable) if (k.key == key) return &k;
+    return nullptr;
+}
+// Ready-made layouts: both hands, the left hand alone, the right hand alone.
+static const int kLayouts[3][4] = { { KEY_D, KEY_F, KEY_J, KEY_K }, { KEY_A, KEY_S, KEY_D, KEY_F }, { KEY_J, KEY_K, KEY_L, KEY_SEMICOLON } };
 static const float kActionTime[ACT_COUNT + 1] = { 0.40f, 0.28f, 0.34f, 0.38f, 0.35f };
 
 // Easier difficulties use fewer actions. Chart lanes map onto them so that a
@@ -57,7 +79,7 @@ static const int kLaneAction[DIFF_COUNT][4] = {
 static const int   kActionCount[DIFF_COUNT] = { 2, 3, 4 };
 static const char* kDiffName[DIFF_COUNT] = { "Cozy", "Playful", "Zoomies" };
 
-enum State { ST_MENU, ST_LOADING, ST_READY, ST_PLAYING, ST_PAUSED, ST_COUNTDOWN, ST_RESULTS, ST_WARDROBE, ST_SETTINGS, ST_CALIBRATE, ST_HOME };
+enum State { ST_MENU, ST_LOADING, ST_READY, ST_PLAYING, ST_PAUSED, ST_COUNTDOWN, ST_RESULTS, ST_WARDROBE, ST_SETTINGS, ST_CALIBRATE, ST_HOME, ST_ALBUM };
 enum Judgement { J_PERFECT, J_GREAT, J_GOOD, J_MISS };
 
 // ---------------------------------------------------------------------------
@@ -79,8 +101,22 @@ struct Settings {
     int   music    = 10;      // music volume, 0..10
     int   fps      = 1;       // 0: 60, 1: up to 120, 2: as fast as the display
     int   motion   = 2;       // camera and screen effects. 0: still, 1: gentle, 2: full
+    int   keys[4]  = { KEY_D, KEY_F, KEY_J, KEY_K };   // hop, bat, swat, ring
+    bool  chords   = true;    // things that come two at once (on Zoomies)
+    bool  contrast = false;   // high contrast: the world steps back and every thing on the path gets a clear badge
+    int   lang     = 0;       // 0 English, 1 Spanish
 };
 static Settings gCfg;
+static const char* L(const char* en);   // the text in the chosen language; see the user interface section
+
+static const char* ActionKey(int action) { const KeyInfo* k = FindKey(gCfg.keys[action]); return k ? k->name : "?"; }
+
+static void ApplyKeys()
+{
+    int scans[4];
+    for (int i = 0; i < 4; i++) { const KeyInfo* k = FindKey(gCfg.keys[i]); scans[i] = k ? k->scan : 0; }
+    PlatformSetLaneKeys(scans);
+}
 
 static std::string ConfigPath() { return std::string(GetApplicationDirectory()) + "oniria.cfg"; }
 
@@ -105,8 +141,16 @@ static void LoadSettings()
         else if (!strcmp(key, "music")) gCfg.music = std::clamp((int)v, 0, 10);
         else if (!strcmp(key, "fps")) gCfg.fps = std::clamp((int)v, 0, 2);
         else if (!strcmp(key, "motion")) gCfg.motion = std::clamp((int)v, 0, 2);
+        else if (!strncmp(key, "key", 3) && key[3] >= '0' && key[3] <= '3' && !key[4] && FindKey((int)v)) gCfg.keys[key[3] - '0'] = (int)v;
+        else if (!strcmp(key, "chords")) gCfg.chords = v != 0.0f;
+        else if (!strcmp(key, "contrast")) gCfg.contrast = v != 0.0f;
+        else if (!strcmp(key, "lang")) gCfg.lang = std::clamp((int)v, 0, 1);
     }
     fclose(f);
+    // Four different keys, or the defaults.
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < i; j++)
+            if (gCfg.keys[i] == gCfg.keys[j]) memcpy(gCfg.keys, kLayouts[0], sizeof(gCfg.keys));
 }
 
 static bool gKeepSettings = false;   // the end-to-end test forces a few settings; it must not write them over the player's
@@ -119,6 +163,8 @@ static void SaveSettings()
     fprintf(f, "diff=%d\nspeed=%.2f\noffset=%d\nwatch=%d\nhints=%d\nsfx=%d\nscenery=%d\ncat=%d\n",
             gCfg.diff, gCfg.speed, gCfg.offsetMs, gCfg.watch ? 1 : 0, gCfg.hints ? 1 : 0, gCfg.sfx, gCfg.scenery, gCfg.cat);
     fprintf(f, "hat=%d\nneck=%d\nback=%d\nmusic=%d\nfps=%d\nmotion=%d\n", gCfg.hat, gCfg.neck, gCfg.back, gCfg.music, gCfg.fps, gCfg.motion);
+    fprintf(f, "key0=%d\nkey1=%d\nkey2=%d\nkey3=%d\nchords=%d\ncontrast=%d\nlang=%d\n", gCfg.keys[0], gCfg.keys[1], gCfg.keys[2], gCfg.keys[3], gCfg.chords ? 1 : 0,
+            gCfg.contrast ? 1 : 0, gCfg.lang);
     fclose(f);
 }
 
@@ -138,6 +184,16 @@ struct SongEntry {
 static std::vector<SongEntry> gLibrary;
 static const char* const kDemoKey = "<demo>";   // stands in for a path on the built-in track
 static const char* const kTutorialKey = "<tutorial>";   // and for the guided walk, which plays over the same track
+static const char* const kWalkKey = "<walk>";           // and for a long walk: several songs played as one
+static const size_t kLibraryMax = 400;
+static std::string gFolder;                             // a folder of music the shelf keeps up with, if one was chosen
+static std::string gError;                              // shown on the menu when something went wrong
+static std::string gNotice;                             // a friendly line on the menu (the error line's quieter sibling)
+static std::vector<std::string> gQueue;                 // songs picked for a long walk, in order
+static const int    kWalkMaxSongs = 6;
+static const double kWalkMaxSeconds = 600.0, kWalkGap = 1.5;   // a long walk is at most ten minutes, with a breath between songs
+static std::vector<double> gSegStart;                   // where each song of a long walk starts
+static std::vector<std::string> gSegName;
 
 static std::string LibraryPath() { return std::string(GetApplicationDirectory()) + "oniria.songs"; }
 
@@ -208,8 +264,51 @@ static void RememberSong(const std::string& path, const std::string& name, float
     entry.name = name;
     entry.duration = duration;
     gLibrary.insert(gLibrary.begin(), entry);
-    if (gLibrary.size() > 60) gLibrary.resize(60);
+    if (gLibrary.size() > kLibraryMax) gLibrary.resize(kLibraryMax);
     SaveLibrary();
+}
+
+static std::string FolderPath() { return std::string(GetApplicationDirectory()) + "oniria.folder"; }
+
+// Adds the folder's songs that are not on the shelf yet, at the end. Their
+// length is learned the first time they are played. Returns how many were new.
+static int ScanFolder(const std::string& folder)
+{
+    if (folder.empty()) return 0;
+    int added = 0;
+    for (const std::string& path : PlatformListAudio(folder, kLibraryMax)) {
+        if (FindSong(path) || gLibrary.size() >= kLibraryMax) continue;
+        SongEntry e;
+        e.path = path;
+        e.name = GetFileNameWithoutExt(path.c_str());
+        gLibrary.push_back(e);
+        added++;
+    }
+    if (added) SaveLibrary();
+    return added;
+}
+
+static void LoadFolder()
+{
+    gFolder.clear();
+    if (FILE* f = fopen(FolderPath().c_str(), "rb")) {
+        char line[4096] = "";
+        if (fgets(line, sizeof(line), f)) {
+            gFolder = line;
+            while (!gFolder.empty() && (gFolder.back() == '\n' || gFolder.back() == '\r')) gFolder.pop_back();
+        }
+        fclose(f);
+    }
+    ScanFolder(gFolder);
+}
+
+static void UseFolder(const std::string& folder)
+{
+    gFolder = folder;
+    if (FILE* f = fopen(FolderPath().c_str(), "wb")) { fprintf(f, "%s\n", folder.c_str()); fclose(f); }
+    const int added = ScanFolder(folder);
+    gError.clear();
+    gNotice = added ? TextFormat(L("%d new songs from %s"), added, GetFileName(folder.c_str())) : TextFormat(L("no new songs in %s"), GetFileName(folder.c_str()));
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +337,8 @@ struct Player {
     std::atomic<uint32_t> seq{ 0 };
     std::atomic<int64_t>  stampPos{ 0 };
     std::atomic<double>   stampTime{ 0.0 };
+    std::atomic<double>   rate{ 1.0 };       // playback speed: 1, or slower for practice
+    double   frac = 0.0;        // between samples when slowed down; only touched under `mutex`
     AudioStream stream = {};
     bool hasStream = false;
 };
@@ -340,19 +441,39 @@ static void FeedAudio(void* buffer, unsigned int frames)
         const int16_t* data = gPlayer.pcm.data;
         const int64_t total = gPlayer.frames;
         const float k = 0.9f / 32768.0f * gPlayer.gain.load(std::memory_order_relaxed);   // a little headroom for the effects on top
+        const double rate = gPlayer.rate.load(std::memory_order_relaxed);
         unsigned int inSong = 0, loud = 0;
-        for (unsigned int i = 0; i < frames; i++) {
-            const int64_t f = pos + i;
-            if (f >= 0 && f < total) {
-                out[2 * i]     = data[2 * f] * k;
-                out[2 * i + 1] = data[2 * f + 1] * k;
-                inSong++;
-                loud += data[2 * f] > 300 || data[2 * f] < -300;
-            } else {
-                out[2 * i] = out[2 * i + 1] = 0.0f;
+        int64_t next = pos + frames;
+        if (rate == 1.0) {
+            for (unsigned int i = 0; i < frames; i++) {
+                const int64_t f = pos + i;
+                if (f >= 0 && f < total) {
+                    out[2 * i]     = data[2 * f] * k;
+                    out[2 * i + 1] = data[2 * f + 1] * k;
+                    inSong++;
+                    loud += data[2 * f] > 300 || data[2 * f] < -300;
+                } else {
+                    out[2 * i] = out[2 * i + 1] = 0.0f;
+                }
             }
+        } else {   // slowed down for practice: read between samples (the song plays lower, like a slowed tape)
+            double at = (double)pos + gPlayer.frac;
+            for (unsigned int i = 0; i < frames; i++, at += rate) {
+                const int64_t f = (int64_t)std::floor(at);
+                const float w = (float)(at - (double)f);
+                if (f >= 0 && f + 1 < total) {
+                    out[2 * i]     = (data[2 * f] + (data[2 * f + 2] - data[2 * f]) * w) * k;
+                    out[2 * i + 1] = (data[2 * f + 1] + (data[2 * f + 3] - data[2 * f + 1]) * w) * k;
+                    inSong++;
+                    loud += data[2 * f] > 300 || data[2 * f] < -300;
+                } else {
+                    out[2 * i] = out[2 * i + 1] = 0.0f;
+                }
+            }
+            next = (int64_t)std::floor(at);
+            gPlayer.frac = at - (double)next;
         }
-        gPlayer.pos.store(pos + frames, std::memory_order_relaxed);
+        gPlayer.pos.store(next, std::memory_order_relaxed);
         gPlayer.mutex.unlock();
         gAudioSongFrames.fetch_add(inSong, std::memory_order_relaxed);
         gAudioLoudFrames.fetch_add(loud, std::memory_order_relaxed);
@@ -382,7 +503,7 @@ static bool AudioPosition(double& seconds)
         const int64_t pos = gPlayer.stampPos.load();
         const double  at  = gPlayer.stampTime.load();
         if (gPlayer.seq.load() != a) continue;
-        seconds = (double)pos / gPlayer.sampleRate + std::min(0.1, NowSeconds() - at);
+        seconds = (double)pos / gPlayer.sampleRate + std::min(0.1, NowSeconds() - at) * gPlayer.rate.load();
         return true;
     }
     return false;
@@ -454,13 +575,13 @@ static std::string  gSongName;
 static std::string  gSongPath;            // library key of the loaded song
 static int   gMenuSel = 0, gMenuScroll = 0;
 static bool  gNewBest = false;
-static std::string  gError;
 static std::vector<float> gPathHeights;   // one sample every 0.5 s of song
 
 static const Chart* gChart = nullptr;
 static std::vector<uint8_t> gNoteState;   // 0 pending, 1..3 hit (judgement + 1), 4 missed
 static std::vector<uint8_t> gNoteAction;
 static std::vector<float>   gNoteWhen;    // song time at which the note was judged
+static std::vector<float>   gNoteError;   // note time minus press time (positive = early); NaN until hit
 static int   gHead = 0;                   // first note that is still pending
 static int   gTail = 0;                   // first note that may still be on screen
 static int   gScore = 0, gCombo = 0, gMaxCombo = 0, gCount[4] = {};
@@ -506,10 +627,13 @@ struct LoadJob {
     std::thread thread;
     std::atomic<int> stage{ 0 };   // 0 idle, 1 decoding, 2 analyzing, 3 finished
     bool ok = false;
-    std::string error, name, path;
+    std::string error, name, path, note;
     Pcm pcm;
     int sampleRate = 0;
     SongAnalysis song;
+    std::vector<std::string> walk;          // songs of a long walk; empty for a single song
+    std::vector<double> segStart;           // results for a long walk
+    std::vector<std::string> segName;
 };
 static LoadJob gJob;
 
@@ -1601,6 +1725,7 @@ struct Progress {
     int home[7] = { 0, 0, 0, 0, 0, 0, 0 };   // what is placed in each spot of the cat's room
     unsigned owned = 0;      // bit per item bought
     unsigned known = 0;      // bit per item already seen unlocked in the wardrobe
+    uint64_t cards = 0;      // postcards: three stamps (been there, by night, no misses) for each of the fifteen places
 };
 static Progress gProgress;
 static bool gUnlockAll = false;   // screenshot option
@@ -1780,13 +1905,13 @@ static const char* GoalText(const Goal& g)
 {
     const int v = std::min(GoalValue(g), g.amount);
     switch (g.type) {
-        case GOAL_WALKS:    return TextFormat("Finish %d walks  %d/%d", g.amount, v, g.amount);
-        case GOAL_PERFECTS: return TextFormat("Land %d purrfect hits  %d/%d", g.amount, v, g.amount);
-        case GOAL_STREAK:   return TextFormat("Reach a streak of %d  (best %d)", g.amount, v);
+        case GOAL_WALKS:    return TextFormat(L("Finish %d walks  %d/%d"), g.amount, v, g.amount);
+        case GOAL_PERFECTS: return TextFormat(L("Land %d purrfect hits  %d/%d"), g.amount, v, g.amount);
+        case GOAL_STREAK:   return TextFormat(L("Reach a streak of %d  (best %d)"), g.amount, v);
         case GOAL_RANK:     return "Earn an A or an S";
-        case GOAL_MINUTES:  return TextFormat("Walk for %d minutes  %d/%d", g.amount, v, g.amount);
-        case GOAL_PLACE:    return TextFormat("Pass through the %s", kBiomeName[g.amount]);
-        default:            return TextFormat("Finish a walk at %d%% or better", g.amount);
+        case GOAL_MINUTES:  return TextFormat(L("Walk for %d minutes  %d/%d"), g.amount, v, g.amount);
+        case GOAL_PLACE:    return TextFormat(L("Pass through the %s"), L(kBiomeName[g.amount]));
+        default:            return TextFormat(L("Finish a walk at %d%% or better"), g.amount);
     }
 }
 
@@ -1822,6 +1947,7 @@ static void LoadProgress()
         else if (!strcmp(key, "day_accuracy")) gDaily.accuracy = (float)v;
         else if (!strcmp(key, "day_done")) gDaily.done = (int)v;
         else if (!strcmp(key, "known")) gProgress.known = (unsigned)v;
+        else if (!strcmp(key, "cards")) gProgress.cards = (uint64_t)v;   // 45 bits: exact in a double
     }
     fclose(f);
 }
@@ -1836,7 +1962,7 @@ static void SaveProgress()
             gProgress.places, gProgress.minutes, gProgress.fish, gProgress.xp, gProgress.owned, gProgress.known, gProgress.guided);
     int homeSet = 0;
     for (int i = 0; i < 7; i++) homeSet |= (gProgress.home[i] & 3) << (2 * i);
-    fprintf(f, "home_owned=%u\nhome_set=%d\n", gProgress.homeOwned, homeSet);
+    fprintf(f, "home_owned=%u\nhome_set=%d\ncards=%llu\n", gProgress.homeOwned, homeSet, (unsigned long long)gProgress.cards);
     fprintf(f, "day=%d\nday_walks=%d\nday_perfects=%d\nday_streak=%d\nday_rank=%d\nday_places=%d\nday_minutes=%.2f\nday_accuracy=%.4f\nday_done=%d\n",
             gDaily.day, gDaily.walks, gDaily.perfects, gDaily.streak, gDaily.rank, gDaily.places, gDaily.minutes, gDaily.accuracy, gDaily.done);
     fclose(f);
@@ -1889,9 +2015,23 @@ struct Earnings {
     int lessonFish = 0;                      // part of `fish`: the one-time thank-you for finishing the guided walk
     int goalFish = 0, goals = 0, lastGoal = -1;   // part of `fish`: today's goals this walk completed, and how many
     int xpBefore = 0, levelBefore = 1, levelAfter = 1;
+    int newStamps = 0, newCard = -1, newStamp = -1;   // postcards: stamps earned by this walk, and one of them to announce
     float at = 0.0f;                         // when the results appeared, for the counting-up
 };
 static Earnings gEarn;
+
+// ---- Postcards ----
+// Each of the fifteen places (five, three variations each) sends a postcard the
+// first time a walk passes through it. Two more stamps go on it: one for
+// passing through as night falls, one for a walk through it with no misses.
+static const int kPlaces = BIOME_COUNT * 3;
+static float gWalkSeen[kPlaces], gWalkNight[kPlaces];   // seconds of this walk spent in each place, and in it at night
+static double gWalkLastT = 0.0;
+static bool  gBakeCards = false;                         // the album was opened: render the postcards
+static int   gAlbumSel = 0;
+static bool  HasStamp(int place, int stamp) { return (gProgress.cards >> (place * 3 + stamp)) & 1; }
+static int   StampCount() { int n = 0; for (int i = 0; i < kPlaces * 3; i++) n += (int)((gProgress.cards >> i) & 1); return n; }
+static int   CardCount() { int n = 0; for (int i = 0; i < kPlaces; i++) n += HasStamp(i, 0); return n; }
 
 static std::vector<int> gNewUnlocks;   // items earned by the song that just ended
 static bool gSimCounts = false;        // screenshot option: let a simulated run earn progress
@@ -1992,20 +2132,25 @@ static void BuildPathHeights()
 static int    gClockChecks = 0, gClockSnaps = 0;
 static double gClockDriftSum = 0.0, gClockDriftMax = 0.0;
 
+static double PlayRate() { return gPlayer.rate.load(); }
+
 // Keeps the smooth game clock locked to the audio thread without inheriting its jitter.
+// While practising slowly the song moves at `PlayRate()` seconds per second.
 static void SyncClock()
 {
     double audio;
     if (!AudioPosition(audio)) return;
-    const double drift = audio - (NowSeconds() - gClockBase);
+    const double rate = PlayRate();
+    const double drift = audio - (NowSeconds() - gClockBase) * rate;
     gClockChecks++;
     gClockDriftSum += std::fabs(drift);
     gClockDriftMax = std::max(gClockDriftMax, std::fabs(drift));
-    if (std::fabs(drift) > 0.05) { gClockBase -= drift; gClockSnaps++; }
-    else gClockBase -= drift * 0.02;
+    if (std::fabs(drift) > 0.05) { gClockBase -= drift / rate; gClockSnaps++; }
+    else gClockBase -= drift * 0.02 / rate;
 }
 
-static double SongTimeAt(double stamp) { return gSim ? gSimTime : stamp - gClockBase - gLatency; }
+// What the player hears at real time `stamp` (the output latency is real time, not song time).
+static double SongTimeAt(double stamp) { return gSim ? gSimTime : (stamp - gLatency - gClockBase) * PlayRate(); }
 static double SongTime() { return SongTimeAt(NowSeconds()); }
 
 static void SeekAndPlay(double from)
@@ -2014,8 +2159,9 @@ static void SeekAndPlay(double from)
     std::lock_guard<std::mutex> lock(gPlayer.mutex);
     const int64_t pos = (int64_t)std::llround(from * gPlayer.sampleRate);
     gPlayer.pos.store(pos);
+    gPlayer.frac = 0.0;
     StampLocked(pos);
-    gClockBase = NowSeconds() - from;
+    gClockBase = NowSeconds() - from / PlayRate();
     gPlayer.playing.store(true);
 }
 
@@ -2025,7 +2171,7 @@ static void ResumePlayback()
     std::lock_guard<std::mutex> lock(gPlayer.mutex);
     const int64_t pos = gPlayer.pos.load();
     StampLocked(pos);
-    gClockBase = NowSeconds() - (double)pos / gPlayer.sampleRate;
+    gClockBase = NowSeconds() - (double)pos / gPlayer.sampleRate / PlayRate();
     gPlayer.playing.store(true);
 }
 
@@ -2033,11 +2179,124 @@ static void ResumePlayback()
 // Loading
 // ---------------------------------------------------------------------------
 
+// Decodes an audio file to 16-bit stereo: FLAC through dr_flac, the rest through raylib.
+static bool DecodeAudio(const std::string& path, Wave& wave, std::string& error)
+{
+    std::vector<uint8_t> bytes;
+    if (!PlatformReadFile(path, bytes)) { error = "Could not read that file."; return false; }
+    std::string ext = GetFileExtension(path.c_str()) ? GetFileExtension(path.c_str()) : "";
+    for (char& ch : ext) ch = (char)tolower((unsigned char)ch);
+    if (ext == ".flac") {
+        unsigned channels = 0, rate = 0;
+        uint64_t frames = 0;
+        int16_t* pcm = DecodeFlac(bytes.data(), bytes.size(), &channels, &rate, &frames);
+        wave = Wave{ (unsigned int)frames, rate, 16, channels, pcm };
+        if (pcm && (frames == 0 || channels == 0)) { free(pcm); wave.data = nullptr; }
+    } else {
+        wave = LoadWaveFromMemory(ext.c_str(), bytes.data(), (int)bytes.size());
+    }
+    if (!IsWaveValid(wave)) { error = "Could not decode that file. Try MP3, OGG, WAV or FLAC."; return false; }
+    WaveFormat(&wave, wave.sampleRate, 16, 2);
+    return true;
+}
+
+// Puts one song's analysis after another's, `offset` seconds into the long walk.
+static void AppendAnalysis(SongAnalysis& all, const SongAnalysis& a, double offset, bool first)
+{
+    if (first) { all = a; return; }
+    for (int d = 0; d < DIFF_COUNT; d++) {
+        for (size_t i = 0; i < a.charts[d].time.size(); i++) {
+            all.charts[d].time.push_back(a.charts[d].time[i] + offset);
+            all.charts[d].lane.push_back(a.charts[d].lane[i]);
+            all.charts[d].hold.push_back(i < a.charts[d].hold.size() ? a.charts[d].hold[i] : 0.0f);
+        }
+    }
+    const size_t at = (size_t)std::max(0L, std::lround((offset + a.envOffset - all.envOffset) / all.hop));
+    std::vector<float>* dst[4] = { &all.low, &all.mid, &all.high, &all.pulse };
+    const std::vector<float>* src[4] = { &a.low, &a.mid, &a.high, &a.pulse };
+    for (int k = 0; k < 4; k++) {
+        dst[k]->resize(std::max(dst[k]->size(), at), 0.0f);
+        dst[k]->resize(at);
+        dst[k]->insert(dst[k]->end(), src[k]->begin(), src[k]->end());
+    }
+    const int barBase = (int)all.bars.size();
+    for (double b : a.beats) all.beats.push_back(b + offset);
+    for (double b : a.bars) all.bars.push_back(b + offset);
+    all.barEnergy.insert(all.barEnergy.end(), a.barEnergy.begin(), a.barEnergy.end());
+    for (int r : a.barRepeats) all.barRepeats.push_back(r >= 0 ? r + barBase : -1);
+    if (all.bpm <= 0.0) all.bpm = a.bpm;
+    all.beatConfidence = std::min(all.beatConfidence, a.beatConfidence);
+    all.duration = offset + a.duration;
+}
+
+// A long walk: every queued song decoded, brought to the first one's sample
+// rate, analysed on its own (each has its own tempo), and laid end to end.
+static void LoadWalk()
+{
+    std::vector<std::string> paths = gJob.walk;
+    int16_t* all = nullptr;
+    size_t frames = 0;
+    int rate = 0;
+    SongAnalysis merged;
+    std::vector<double> starts;
+    std::vector<std::string> names;
+    int skipped = 0;
+    for (const std::string& path : paths) {
+        gJob.stage.store(1);
+        Wave w;
+        std::string error;
+        if (!DecodeAudio(path, w, error)) { skipped++; continue; }
+        if (rate == 0) rate = (int)w.sampleRate;
+        else if ((int)w.sampleRate != rate) WaveFormat(&w, rate, 16, 2);
+        const double offset = frames ? (double)frames / rate + kWalkGap : 0.0;
+        if (offset + (double)w.frameCount / rate > kWalkMaxSeconds && frames) { UnloadWave(w); skipped++; continue; }
+        gJob.stage.store(2);
+        SongAnalysis a;
+        if (!AnalyzeSong((const int16_t*)w.data, w.frameCount, 2, rate, a)) { UnloadWave(w); skipped++; continue; }
+        const size_t gap = frames ? (size_t)(kWalkGap * rate) : 0, grown = frames + gap + w.frameCount;
+        int16_t* bigger = (int16_t*)MemRealloc(all, (unsigned int)(grown * 2 * sizeof(int16_t)));
+        if (!bigger) { UnloadWave(w); skipped++; break; }
+        all = bigger;
+        memset(all + frames * 2, 0, gap * 2 * sizeof(int16_t));
+        memcpy(all + (frames + gap) * 2, w.data, (size_t)w.frameCount * 2 * sizeof(int16_t));
+        AppendAnalysis(merged, a, offset, frames == 0);
+        starts.push_back(offset);
+        names.push_back(GetFileNameWithoutExt(path.c_str()));
+        frames = grown;
+        UnloadWave(w);
+    }
+    if (starts.size() < 2) {
+        if (all) MemFree(all);
+        gJob.error = starts.empty() ? "Could not open those songs." : "Only one of those songs could be opened; play it on its own.";
+        return;
+    }
+    gJob.pcm.data = all;
+    gJob.pcm.frames = frames;
+    gJob.sampleRate = rate;
+    gJob.song = std::move(merged);
+    gJob.segStart = starts;
+    gJob.segName = names;
+    if (skipped) {   // not TextFormat: this runs on the loading thread
+        char note[96];
+        snprintf(note, sizeof(note), "%d of the songs were left out (unreadable, or past ten minutes)", skipped);
+        gJob.note = note;
+    }
+}
+
 static void LoadWorker(std::string path, bool demo)
 {
     gJob.stage.store(1);
     gJob.error.clear();
+    gJob.note.clear();
+    gJob.segStart.clear();
+    gJob.segName.clear();
     gJob.pcm.Free();
+    if (!gJob.walk.empty()) {
+        LoadWalk();
+        gJob.ok = gJob.error.empty();
+        gJob.stage.store(3);
+        return;
+    }
     if (demo) {
         std::vector<int16_t> demoPcm;
         SynthDemoTrack(demoPcm, gJob.sampleRate);
@@ -2045,22 +2304,11 @@ static void LoadWorker(std::string path, bool demo)
         gJob.pcm.data = (int16_t*)MemAlloc((unsigned int)(demoPcm.size() * sizeof(int16_t)));
         memcpy(gJob.pcm.data, demoPcm.data(), demoPcm.size() * sizeof(int16_t));
     } else {
-        std::vector<uint8_t> bytes;
-        std::string ext = GetFileExtension(path.c_str()) ? GetFileExtension(path.c_str()) : "";
-        for (char& ch : ext) ch = (char)tolower((unsigned char)ch);
-        if (!PlatformReadFile(path, bytes)) {
-            gJob.error = "Could not read that file.";
-        } else {
-            Wave wave = LoadWaveFromMemory(ext.c_str(), bytes.data(), (int)bytes.size());
-            bytes = std::vector<uint8_t>();
-            if (!IsWaveValid(wave)) {
-                gJob.error = "Could not decode that file. Try MP3, OGG or WAV.";
-            } else {
-                WaveFormat(&wave, wave.sampleRate, 16, 2);
-                gJob.pcm.data = (int16_t*)wave.data;   // take the decoder's buffer instead of copying it
-                gJob.pcm.frames = wave.frameCount;
-                gJob.sampleRate = wave.sampleRate;
-            }
+        Wave wave;
+        if (DecodeAudio(path, wave, gJob.error)) {
+            gJob.pcm.data = (int16_t*)wave.data;   // take the decoder's buffer instead of copying it
+            gJob.pcm.frames = wave.frameCount;
+            gJob.sampleRate = wave.sampleRate;
         }
     }
     if (gJob.error.empty()) {
@@ -2107,6 +2355,26 @@ static void BuildTutorialCharts(SongAnalysis& song)
     for (Chart& c : song.charts) c = chart;
 }
 
+// ---- Practice ----
+// After a walk the results can show how the timing went over the song, split
+// into parts (eight bars each when the beat was found). Any part can then be
+// practised on its own, looping, at full, three-quarter or half speed. Practice
+// earns nothing and changes no records.
+struct Part { double from, to; int first, end; };   // song time, and the notes [first, end)
+static std::vector<Part> gParts;
+static bool   gPractice = false;
+static int    gPracticePart = 0, gPracticeSpeed = 0, gPracticeRuns = 0;
+static float  gPracticeLast = -1.0f, gPracticeShown = -9.0f;    // accuracy of the last run, and when it was announced
+static std::vector<float> gPracticeBest;                      // per part, best practice run; -1 if not practised
+static const float  kPracticeRate[3] = { 1.0f, 0.75f, 0.5f };
+static const double kPracticeLead = 1.6;                      // seconds of song before the part starts
+static int    gResultsPage = 0;                               // 0 the walk, 1 timing and practice
+static bool   gSimHuman = false;                              // screenshot option: the simulated player is a little human
+
+// The walk's results, kept while practising so they can be shown again afterwards.
+struct WalkResult { int count[4] = {}, score = 0, maxCombo = 0, holdsDone = 0, holdsTotal = 0; std::vector<uint8_t> state; std::vector<float> error; };
+static WalkResult gWalk;
+
 static void StartGame();
 
 static void BeginLoad(const std::string& path, bool demo)
@@ -2116,12 +2384,28 @@ static void BeginLoad(const std::string& path, bool demo)
     gError.clear();
     gJob.name = demo ? "Demo track" : GetFileNameWithoutExt(path.c_str());
     gJob.path = demo ? kDemoKey : path;
+    gJob.walk.clear();
     gJobTutorial = demo && gWantTutorial;
     gWantTutorial = false;
     if (gJobTutorial) { gJob.name = "How to play"; gJob.path = kTutorialKey; }
     gState = ST_LOADING;
     if (gSim) { LoadWorker(path, demo); return; }
     gJob.thread = std::thread(LoadWorker, path, demo);
+}
+
+static void BeginLoadWalk()
+{
+    if (gState == ST_LOADING || gQueue.size() < 2) return;
+    gPlayer.playing.store(false);
+    gError.clear();
+    gNotice.clear();
+    gJob.walk = gQueue;
+    gJob.name = TextFormat(L("A long walk: %d songs"), (int)gQueue.size());
+    gJob.path = kWalkKey;
+    gJobTutorial = false;
+    gState = ST_LOADING;
+    if (gSim) { LoadWorker("", false); return; }
+    gJob.thread = std::thread(LoadWorker, std::string(), false);
 }
 
 static void FinishLoad()
@@ -2162,10 +2446,14 @@ static void FinishLoad()
     gSong = std::move(gJob.song);
     gSongName = gJob.name;
     gSongPath = gJob.path;
+    gSegStart = gJob.segStart;
+    gSegName = gJob.segName;
+    if (!gJob.note.empty()) gNotice = gJob.note;
+    if (gSongPath == kWalkKey) gQueue.clear();
     gTutorial = gJobTutorial;
     if (gTutorial) BuildTutorialCharts(gSong);
-    else if (!gSim) RememberSong(gSongPath, gSongName, (float)gSong.duration);
-    if (!gTutorial) { gMenuSel = 0; gMenuScroll = 0; }
+    else if (!gSim && gSongPath != kWalkKey) RememberSong(gSongPath, gSongName, (float)gSong.duration);
+    if (!gTutorial && gSongPath != kWalkKey) { gMenuSel = 0; gMenuScroll = 0; }
     BuildPathHeights();
     gState = ST_READY;
     if (gTutorial) StartGame();   // no song screen: the lesson uses all four keys and starts at once
@@ -2175,12 +2463,75 @@ static void FinishLoad()
 // Gameplay
 // ---------------------------------------------------------------------------
 
+// Splits the chart into parts to look at and practise: eight bars each when
+// the beat grid was found, otherwise about twenty seconds each. Parts with only
+// a few notes are joined to the one before.
+static void BuildParts()
+{
+    gParts.clear();
+    const Chart& c = *gChart;
+    const int n = (int)c.time.size();
+    if (n == 0) return;
+    std::vector<double> cuts;
+    if (gSong.bars.size() >= 12) {
+        for (size_t k = 0; k < gSong.bars.size(); k += 8) cuts.push_back(gSong.bars[k]);
+    } else {
+        const int count = std::clamp((int)std::lround(gSong.duration / 20.0), 2, 12);
+        for (int k = 0; k < count; k++) cuts.push_back(gSong.duration * k / count);
+    }
+    cuts[0] = 0.0;
+    cuts.push_back(gSong.duration + 1.0);
+    for (size_t k = 0; k + 1 < cuts.size(); k++) {
+        const int first = (int)(std::lower_bound(c.time.begin(), c.time.end(), cuts[k]) - c.time.begin());
+        const int end = (int)(std::lower_bound(c.time.begin(), c.time.end(), cuts[k + 1]) - c.time.begin());
+        if (end - first < 6 && !gParts.empty()) { gParts.back().to = cuts[k + 1]; gParts.back().end = end; continue; }
+        if (end == first) continue;
+        gParts.push_back(Part{ cuts[k], cuts[k + 1], first, end });
+    }
+    if (gParts.size() > 1 && gParts[0].end - gParts[0].first < 6) {   // a thin first part joins the second
+        gParts[1].from = gParts[0].from;
+        gParts[1].first = gParts[0].first;
+        gParts.erase(gParts.begin());
+    }
+    gParts.back().to = std::min(gParts.back().to, gSong.duration);
+    gPracticeBest.assign(gParts.size(), -1.0f);
+}
+
+// Accuracy over a part's notes, counting anything unanswered as a miss.
+static float PartAccuracy(const Part& p, int* misses = nullptr)
+{
+    float sum = 0.0f;
+    int count = 0, missed = 0;
+    for (int i = p.first; i < p.end && i < (int)gNoteState.size(); i++) {
+        const int st = gNoteState[i];
+        if (st == 5) continue;
+        count++;
+        if (st >= 1 && st <= 3) sum += kAccWeight[st - 1]; else missed++;
+    }
+    if (misses) *misses = missed;
+    return count ? sum / count : 1.0f;
+}
+
+static Chart gPlayChart;   // what is played: the chart, less the second notes of chords if those are turned off
+
 static void StartGame()
 {
-    gChart = &gSong.charts[gCfg.diff];
+    gPlayChart = gSong.charts[gCfg.diff];
+    if (!gCfg.chords && !gTutorial) {
+        Chart one;
+        for (size_t i = 0; i < gPlayChart.time.size(); i++) {
+            if (i > 0 && gPlayChart.time[i] == gPlayChart.time[i - 1]) continue;
+            one.time.push_back(gPlayChart.time[i]);
+            one.lane.push_back(gPlayChart.lane[i]);
+            one.hold.push_back(i < gPlayChart.hold.size() ? gPlayChart.hold[i] : 0.0f);
+        }
+        gPlayChart = one;
+    }
+    gChart = &gPlayChart;
     const size_t n = gChart->time.size();
     gNoteState.assign(n, 0);
     gNoteWhen.assign(n, 0.0f);
+    gNoteError.assign(n, NAN);
     gNoteAction.resize(n);
     for (size_t i = 0; i < n; i++) gNoteAction[i] = gTutorial ? gChart->lane[i] : (uint8_t)kLaneAction[gCfg.diff][gChart->lane[i]];
     gHoldNote = -1;
@@ -2227,8 +2578,55 @@ static void StartGame()
             for (int i = 0; i < gTutorialFirst[1]; i++) gRobotPlan[i] = NAN;
     }
     gScene.envIndex = -1;
-    SeekAndPlay(-kLeadIn);
+    if (gPractice && gPracticePart < (int)gParts.size()) {
+        // Only this part's notes are on the path; the rest of the song plays on unasked.
+        const Part& part = gParts[gPracticePart];
+        for (size_t i = 0; i < n; i++)
+            if ((int)i < part.first || (int)i >= part.end) gNoteState[i] = 5;
+        gHead = gTail = part.first;
+        gPlayer.rate.store(kPracticeRate[gPracticeSpeed]);
+        if (gLog) gRobotBackTo.store(part.first);
+        SeekAndPlay(part.from - kPracticeLead);
+    } else {
+        gPractice = false;
+        gPlayer.rate.store(1.0);
+        BuildParts();
+        memset(gWalkSeen, 0, sizeof(gWalkSeen));
+        memset(gWalkNight, 0, sizeof(gWalkNight));
+        gWalkLastT = -kLeadIn;
+        SeekAndPlay(-kLeadIn);
+    }
     gState = ST_PLAYING;
+}
+
+// From the timing page: keep the walk's results aside and practise a part.
+static void StartPractice()
+{
+    gWalk.state = gNoteState;
+    gWalk.error = gNoteError;
+    memcpy(gWalk.count, gCount, sizeof(gCount));
+    gWalk.score = gScore; gWalk.maxCombo = gMaxCombo; gWalk.holdsDone = gHoldsDone; gWalk.holdsTotal = gHoldsTotal;
+    gPractice = true;
+    gPracticeRuns = 0;
+    gPracticeLast = -1.0f;
+    gPracticeShown = -9.0f;
+    StartGame();
+}
+
+// Back from practice to the timing page, with the walk's results as they were.
+static void EndPractice()
+{
+    gPlayer.playing.store(false);
+    gPlayer.rate.store(1.0);
+    gPractice = false;
+    gNoteState = gWalk.state;
+    gNoteError = gWalk.error;
+    memcpy(gCount, gWalk.count, sizeof(gCount));
+    gScore = gWalk.score; gMaxCombo = gWalk.maxCombo; gHoldsDone = gWalk.holdsDone; gHoldsTotal = gWalk.holdsTotal;
+    gHoldNote = -1;
+    gResultsPage = 1;
+    gEarn.at = gScene.time - 10.0f;   // the pay has already been counted up
+    gState = ST_RESULTS;
 }
 
 // Where a note's object stands in the world.
@@ -2288,6 +2686,7 @@ static void Judge(int note, double error, double t)
     const int action = gNoteAction[note];
     gNoteState[note] = (uint8_t)(j + 1);
     gNoteWhen[note] = (float)t;
+    gNoteError[note] = (float)error;
     gCount[j]++;
     gCombo++;
     gMaxCombo = std::max(gMaxCombo, gCombo);
@@ -2305,7 +2704,7 @@ static void Judge(int note, double error, double t)
         gHitErrorSum += off;
         gHitErrorMax = std::max(gHitErrorMax, off);
         gHitErrorCount++;
-        fprintf(gLog, "hit   note %3d  key %s  meant %+6.1f ms  sent %+6.1f ms  measured %+6.1f ms  -> %s\n", note, kActionKey[action], meant, sent, measured,
+        fprintf(gLog, "hit   note %3d  key %s  meant %+6.1f ms  sent %+6.1f ms  measured %+6.1f ms  -> %s\n", note, ActionKey(action), meant, sent, measured,
                 j == J_PERFECT ? "purrfect" : j == J_GREAT ? "nice" : "ok");
     }
 
@@ -2385,7 +2784,7 @@ static void Miss(int note, double t)
     gJudgeAge = 0.0f;
     CatDo(ACT_STUMBLE);
     PlaySfx(SFX_MISS);
-    if (gLog) fprintf(gLog, "miss  note %3d  key %s%s\n", note, kActionKey[gNoteAction[note]],
+    if (gLog) fprintf(gLog, "miss  note %3d  key %s%s\n", note, ActionKey(gNoteAction[note]),
                       note < (int)gRobotPlan.size() && std::isnan(gRobotPlan[note]) ? "  (on purpose)" : "  (NOT PLANNED)");
     gRig.flip = -gRig.flip;
     KickCamera(1.6f * gRig.flip, 0.0f, 0.35f * gRig.flip, -4.0f);   // a little wobble
@@ -2483,6 +2882,17 @@ static void FinishGame()
             gEarn.lessonFish = 50;
             gEarn.fish += gEarn.lessonFish;
         }
+        // Postcards.
+        for (int place = 0; place < kPlaces; place++) {
+            if (gWalkSeen[place] < 4.0f) continue;
+            const bool want[3] = { true, gWalkNight[place] >= 4.0f, clean };
+            for (int stamp = 0; stamp < 3; stamp++) {
+                if (!want[stamp] || HasStamp(place, stamp)) continue;
+                gProgress.cards |= 1ull << (place * 3 + stamp);
+                gEarn.newStamps++;
+                if (gEarn.newCard < 0 || stamp == 0) { gEarn.newCard = place; gEarn.newStamp = stamp; }
+            }
+        }
         gProgress.xp += gEarn.xp;
         gEarn.levelAfter = LevelOf(gProgress.xp);
         for (int level = gEarn.levelBefore + 1; level <= gEarn.levelAfter; level++) gEarn.levelFish += LevelFish(level);
@@ -2493,6 +2903,7 @@ static void FinishGame()
         SaveProgress();
     }
     for (Bloom& b : gBlooms) b.x = -1e9f;
+    gResultsPage = 0;
     gState = ST_RESULTS;
     SaveSettings();
 }
@@ -2512,8 +2923,8 @@ static void UpdatePlaying(double t)
         }
         if (!gRawKeys) {
             for (int a = 0; a < actions; a++) {
-                if (Key(kKeyA[a]) || Key(kKeyB[a])) Press(a, t);
-                gHeld[a] = IsKeyDown(kKeyA[a]) || IsKeyDown(kKeyB[a]);
+                if (Key(gCfg.keys[a]) || Key(kKeyB[a])) Press(a, t);
+                gHeld[a] = IsKeyDown(gCfg.keys[a]) || IsKeyDown(kKeyB[a]);
             }
         }
         for (int a = 0; a < actions; a++)   // pad presses are read once a frame, so they are stamped with the frame's time
@@ -2551,17 +2962,35 @@ static void UpdatePlaying(double t)
     const int total = (int)gChart->time.size();
     if (gCfg.watch) {
         for (int i = gHead; i < total && gChart->time[i] <= t; i++)
-            if (!gNoteState[i]) { gScene.glow[gNoteAction[i]] = 1.0f; CatDo(gNoteAction[i]); Judge(i, 0.0, t); }
+            if (!gNoteState[i]) {
+                if (gSimHuman) {   // pictures of the timing page need a player who is not perfect: a bit late, a bit loose, a few misses
+                    const float r = Hash01(i, 7919), u = Hash01(i, 104729);
+                    const bool hard = i % 97 > 60;   // one stretch goes worse
+                    if (r < (hard ? 0.12f : 0.035f)) continue;
+                    const double e = -0.014 + (u - 0.5) * (hard ? 0.17 : 0.07);
+                    if (std::fabs(e) > kGood) continue;
+                    gScene.glow[gNoteAction[i]] = 1.0f; CatDo(gNoteAction[i]); Judge(i, e, t);
+                    continue;
+                }
+                gScene.glow[gNoteAction[i]] = 1.0f; CatDo(gNoteAction[i]); Judge(i, 0.0, t);
+            }
     }
     while (gHead < total && (gNoteState[gHead] || gChart->time[gHead] < t - kGood)) {
         if (!gNoteState[gHead]) Miss(gHead, t);
         gHead++;
     }
     while (gTail < total && gChart->time[gTail] < t - 3.5) gTail++;
-    if (!gCfg.watch || gSimCounts) {   // remember where the walk has been
+    if ((!gCfg.watch || gSimCounts) && !gPractice) {   // remember where the walk has been
         gProgress.places |= 1 << BiomeNear(gScene.worldX);
         gDaily.places |= 1 << BiomeNear(gScene.worldX);
+        if (t >= 0.0 && t <= gSong.duration) {
+            const int place = BiomeNear(gScene.worldX) * 3 + VariantNear(gScene.worldX);
+            const float step = (float)std::clamp(t - gWalkLastT, 0.0, 0.1);
+            gWalkSeen[place] += step;
+            if (gScene.day > 0.72f) gWalkNight[place] += step;
+        }
     }
+    gWalkLastT = t;
     if (gTutorial && !gCfg.watch && gTutorialPart < kTutorialParts && t >= TutorialPartStart(gTutorialPart + 1)) {
         // The lesson waits for the player: a part where fewer than half the things were answered is
         // played again, twice at most, before moving on.
@@ -2589,12 +3018,36 @@ static void UpdatePlaying(double t)
         }
         gTutorialPart++;
     }
+    if (gPractice && gPracticePart < (int)gParts.size()) {
+        const Part& part = gParts[gPracticePart];
+        if (t > part.to + 0.4 || t > gSong.duration + 0.3) {
+            // One run of the part is done: say how it went, and go round again.
+            int misses = 0;
+            gPracticeLast = PartAccuracy(part, &misses);
+            gPracticeBest[gPracticePart] = std::max(gPracticeBest[gPracticePart], gPracticeLast);
+            gPracticeRuns++;
+            gPracticeShown = gScene.time;
+            if (gLog) fprintf(gLog, "practice: run %d of part %d (%.2f-%.2f s, %d notes) at %.0f%% speed: %.1f%% in time, %d missed\n", gPracticeRuns,
+                              gPracticePart + 1, part.from, part.to, part.end - part.first, kPracticeRate[gPracticeSpeed] * 100.0f, gPracticeLast * 100.0f, misses);
+            for (int i = part.first; i < part.end; i++) { gNoteState[i] = 0; gNoteError[i] = NAN; }
+            memset(gCount, 0, sizeof(gCount));
+            gScore = gCombo = 0;
+            gStreak = 0.0f;
+            gHoldNote = -1;
+            gHead = gTail = part.first;
+            if (gLog) gRobotBackTo.store(part.first);
+            SeekAndPlay(part.from - kPracticeLead);
+        }
+        return;
+    }
     if (t > gSong.duration + 0.6) FinishGame();
 }
 
 // ---------------------------------------------------------------------------
 // Scene update
 // ---------------------------------------------------------------------------
+
+static float RoomMood();
 
 static void UpdateScene(float dt, double t)
 {
@@ -2650,6 +3103,7 @@ static void UpdateScene(float dt, double t)
     if (gState == ST_PLAYING) joyTarget = 1.0f - expf(-gStreak / 18.0f);
     else if (gState == ST_RESULTS) joyTarget = gEndJoy;
     else if (gState == ST_WARDROBE) joyTarget = 0.5f;   // dressing up is fun
+    else if (gState == ST_HOME) joyTarget = RoomMood();
     else if (!PathFollowsSong()) joyTarget = 0.22f;   // menus keep a little sparkle
     gJoy += (joyTarget - gJoy) * std::min(1.0f, dt * (joyTarget > gJoy ? 3.0f : 5.0f));
     gJoyKick *= expf(-dt * 7.0f);
@@ -3314,10 +3768,39 @@ static void DrawScenery()
     }
 }
 
+// How the cat holds itself. On the path it walks along x; at home it goes
+// anywhere on the floor, turns, sits, naps and looks up.
+struct CatPose {
+    Vector3 at = { 0, 0, 0 };   // where its back hips stand, on the ground
+    float yaw = 0.0f;           // 0 faces along +x (the way the path goes)
+    float step = 0.0f;          // walk cycle, in radians
+    float slope = 0.0f;         // of the ground under it
+    bool  walking = false;
+    float sit = 0.0f;           // 0..1
+    float sleep = 0.0f;         // 0..1: lying curled up, eyes shut
+    float look = 0.0f;          // 0..1: head tipped up (at a window)
+    float headYaw = -0.78f;     // three-quarter view towards the camera on the path
+    float eat = 0.0f;           // 0..1: head down at the bowl
+    bool  pleased = false;      // eyes smile shut
+};
+
+static void DrawCatPose(const CatPose& p);
+
 static void DrawCat(float x, bool walking)
 {
+    CatPose p;
+    p.at = Vector3{ x, PathHeight(x), 0.0f };
+    p.step = x * 3.0f;   // short legs take quick little steps
+    p.slope = atanf((PathHeight(x + 0.4f) - PathHeight(x - 0.4f)) / 0.8f);
+    p.walking = walking;
+    DrawCatPose(p);
+}
+
+static void DrawCatPose(const CatPose& p)
+{
     const float joy = gJoy;
-    const float ground = PathHeight(x);
+    const float ground = p.at.y;
+    const bool walking = p.walking;
     const float u = gCatAction >= 0 ? gCatActionAge / kActionTime[gCatAction] : 1.0f;
     const float arc = u < 1.0f ? sinf(kPi * u) : 0.0f;
     float lift = 0, pitch = 0, roll = 0, frontLegs = 0, paw = 0, tuck = 0;
@@ -3328,11 +3811,15 @@ static void DrawCat(float x, bool walking)
         case ACT_RING:    lift = 0.22f * arc; pitch = 0.95f * arc; frontLegs = 1.6f * arc; break;
         case ACT_STUMBLE: roll = 0.35f * sinf(u * kPi * 4) * (1 - u); pitch = -0.15f * arc; break;
     }
-    const float phase = x * 3.0f;   // short legs take quick little steps
+    const float phase = p.step;
     const bool stepping = walking && lift < 0.05f;
+    // Sitting: hips down, front up. Lying: everything down and tucked in.
+    lift += -0.12f * p.sit - 0.2f * p.sleep;
+    pitch += 0.36f * p.sit * (1.0f - p.sleep);
+    tuck = std::max(tuck, p.sleep);
     // A happy cat prances: a bigger bounce in its step, and a little hop on every beat.
     const float bob = walking ? (0.03f + 0.06f * joy) * fabsf(cosf(phase)) + 0.06f * joy * gScene.beat : 0.0f;
-    const float slope = atanf((PathHeight(x + 0.4f) - PathHeight(x - 0.4f)) / 0.8f);
+    const float slope = p.slope;
 
     // The whole cat pivots around its back hips, so pitching up reads as standing.
     // It stretches upwards for an instant on every perfect hit.
@@ -3342,7 +3829,8 @@ static void DrawCat(float x, bool walking)
     root = MatrixMultiply(root, MatrixRotateZ(pitch + slope * 0.7f));
     root = MatrixMultiply(root, MatrixTranslate(hips.x, hips.y, 0.0f));
     root = MatrixMultiply(root, MatrixScale(kCatSize, kCatSize * (1.0f + 0.1f * gJoyKick), kCatSize));
-    root = MatrixMultiply(root, MatrixTranslate(x, ground + lift + bob, 0.0f));
+    root = MatrixMultiply(root, MatrixRotateY(p.yaw));
+    root = MatrixMultiply(root, MatrixTranslate(p.at.x, ground + lift + bob, p.at.z));
 
     const Vector3 plain = { 1, 1, 1 };
     const float lift2 = 0.3f;    // how far the cat's shading is pulled towards its true colours
@@ -3364,17 +3852,18 @@ static void DrawCat(float x, bool walking)
     // The head is big, stays roughly level, is turned a little towards the camera, and nods along when happy.
     Matrix head = MatrixScale(1.22f, 1.22f, 1.22f);
     head = MatrixMultiply(head, MatrixRotateX(0.05f * sinf(gScene.time * 0.9f)));   // a slow curious tilt
-    head = MatrixMultiply(head, MatrixRotateY(-0.78f));                              // three-quarter view: both eyes show
-    head = MatrixMultiply(head, MatrixRotateZ(-pitch * 0.55f + 0.05f * sinf(gScene.time * 1.3f) + 0.09f * joy * sinf(gScene.wag * 1.5f)));
-    head = MatrixMultiply(head, MatrixTranslate(0.33f, 0.76f + 0.02f * sinf(phase * 2), 0.04f));
+    head = MatrixMultiply(head, MatrixRotateY(p.headYaw));                           // three-quarter view: both eyes show
+    head = MatrixMultiply(head, MatrixRotateZ(-pitch * 0.55f + 0.05f * sinf(gScene.time * 1.3f) + 0.09f * joy * sinf(gScene.wag * 1.5f) + 0.45f * p.look -
+                                              0.35f * p.sleep - (0.35f + 0.08f * sinf(gScene.time * 9.0f)) * p.eat));
+    head = MatrixMultiply(head, MatrixTranslate(0.33f + 0.06f * p.eat, 0.76f + 0.02f * sinf(phase * 2) - 0.16f * p.sleep - 0.2f * p.eat, 0.04f));
     head = MatrixMultiply(head, root);
     DrawShape(sCatHead, head, plain, 0.48f);
     DrawShape(sCatHat, head, plain, gWearHat == 10 ? 0.85f : 0.3f);
     // Rosy cheeks all the time, rosier when happy.
     DrawShape(sCatBlush, head, plain, joy > 0.3f ? 0.9f : 0.45f);
     const bool blinking = fmodf(gScene.time, 3.7f) < 0.12f;
-    const bool pleased = (gJudgeKind == J_PERFECT && gJudgeAge < 0.3f) || joy > 0.6f;   // eyes smile shut
-    const Matrix eyes = MatrixMultiply(MatrixScale(1.0f, blinking ? 0.12f : pleased ? 0.42f : 1.0f, 1.0f), MatrixTranslate(0, 0.0f, 0));
+    const bool pleased = p.pleased || (gState == ST_PLAYING && gJudgeKind == J_PERFECT && gJudgeAge < 0.3f) || joy > 0.6f;   // eyes smile shut
+    const Matrix eyes = MatrixMultiply(MatrixScale(1.0f, blinking || p.sleep > 0.5f ? 0.12f : pleased ? 0.42f : 1.0f, 1.0f), MatrixTranslate(0, 0.0f, 0));
     DrawShape(sCatEyes, MatrixMultiply(eyes, head), plain, 0.55f);
 
     // Legs: diagonal pairs step together, and each paw lifts as its leg swings forward.
@@ -3383,6 +3872,9 @@ static void DrawCat(float x, bool walking)
         const float legPhase = phase + ((front == nearSide) ? 0.0f : kPi);
         float upper = stepping ? 0.55f * sinf(legPhase) : 0.0f;
         float lower = stepping ? -0.8f * std::max(0.0f, cosf(legPhase)) : 0.0f;
+        const float sitting = p.sit * (1.0f - p.sleep);
+        if (front) upper -= 0.36f * sitting;                                     // front legs stay upright under the raised chest
+        else { upper += 1.25f * sitting; lower -= 1.7f * sitting; }              // hind legs fold forward under the hips
         if (front) {
             upper += frontLegs + tuck + (nearSide ? paw : 0.0f);
             lower -= 0.8f * tuck + 0.3f * frontLegs + (nearSide ? 0.25f * paw : 0.0f);
@@ -3398,10 +3890,13 @@ static void DrawCat(float x, bool walking)
     }
 
     // The tail goes up and wags faster with the mood; the wave travels from base to tip.
-    const float amp = 0.12f + 0.14f * joy;
-    Matrix seg = MatrixMultiply(MatrixRotateZ(0.95f - 0.4f * joy + amp * sinf(gScene.wag) + 0.1f * gScene.beat), MatrixTranslate(-0.40f, 0.50f, 0));
+    // Sitting, it lies along the floor; asleep, it curls round towards the front.
+    const float amp = (0.12f + 0.14f * joy) * (1.0f - 0.8f * p.sleep);
+    const float rest = std::max(p.sit, p.sleep);
+    Matrix seg = MatrixMultiply(MatrixRotateZ(0.95f - 0.4f * joy + 1.1f * rest + amp * sinf(gScene.wag) + 0.1f * gScene.beat), MatrixTranslate(-0.40f, 0.50f, 0));
     for (int i = 0; i < 5; i++) {
-        if (i > 0) seg = MatrixMultiply(MatrixMultiply(MatrixRotateZ(-0.28f + amp * sinf(gScene.wag - i * 0.7f)), MatrixTranslate(0, 0.18f, 0)), seg);
+        if (i > 0) seg = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixRotateZ(-0.28f - 0.12f * rest + amp * sinf(gScene.wag - i * 0.7f)), MatrixRotateX(-0.45f * p.sleep)),
+                                                       MatrixTranslate(0, 0.18f, 0)), seg);
         DrawShape(sCatTail[i], MatrixMultiply(seg, root), plain, lift2);
     }
 }
@@ -3417,6 +3912,7 @@ static void DrawNotes(double t)
         const Vector3 at = NotePosition(i);
         if (at.x > limit) break;
         const int state = gNoteState[i], action = gNoteAction[i];
+        if (state == 5) continue;   // not part of what is being practised
         const bool hit = state >= 1 && state <= 3;
         const float since = state ? (float)t - gNoteWhen[i] : 0.0f;
         const Vector3 tint = state == 4 ? dull : white;
@@ -3705,12 +4201,27 @@ static void RenderWorld(double t)
     DrawSky(horizonY);
     PlaceParticles(horizonY, false);
 
+    // High contrast: the sky and the scenery fade to soft greys, the path and the cat stay as they are.
+    const bool contrast = gCfg.contrast && PathFollowsSong();
+    if (contrast) DrawRectangle(0, 0, gVW, gVH, Color{ 70, 70, 82, 170 });
+    const Lighting keep = gLight;
+    if (contrast) {
+        gLight.saturation = 0.15f;
+        gLight.ambient = Vector3Scale(gLight.ambient, 0.55f);
+        gLight.sun = Vector3Scale(gLight.sun, 0.55f);
+        gLight.fog = Vector3{ 0.3f, 0.3f, 0.34f };
+        gLight.fogStart = 6.0f;
+        gLight.fogEnd = 26.0f;
+    }
     BeginMode3D(gCamera);
     rlBegin(RL_TRIANGLES);
     DrawTerrain();
     DrawScenery();
+    gLight = keep;
+    if (contrast) { gLight.saturation = 1.25f; gLight.ambient = Vector3Scale(gLight.ambient, 1.15f); }
     DrawNotes(t);
     DrawCat(s.worldX, gState != ST_PAUSED && gState != ST_COUNTDOWN);
+    gLight = keep;
     rlEnd();
     rlDrawRenderBatchActive();
     rlDisableDepthMask();
@@ -3734,7 +4245,7 @@ static void RenderWorld(double t)
 // sky outside, with the furniture the player has chosen. It is rebuilt only
 // when a choice changes.
 
-static Shape sHome, sHomeGlow, sHomeSky;
+static Shape sHome, sHomeGlow, sHomeSky, gTris;
 static int gHomeShown[HOME_SLOTS] = { -1, -1, -1, -1, -1, -1, -1 };
 
 static void BuildHome(const int* want)
@@ -3931,6 +4442,190 @@ static void BuildHome(const int* want)
     }
 }
 
+// ---- The cat at home ----
+// The cat lives in its room: it wanders between the things in it, naps in its
+// bed, plays with its toys, watches the window and sits by the lamp. It can be
+// petted (click it, or P) and given a treat (G, 5 fish), which it walks over to
+// its bowl to eat.
+enum Doing { DO_SIT, DO_STROLL, DO_NAP, DO_PLAY, DO_WINDOW, DO_SNIFF, DO_LAMP, DO_EAT, DO_PET, DO_KINDS };
+struct RoomCat {
+    Vector3 pos = { -0.15f, 0.0f, 0.15f };
+    float   yaw = -1.0f, step = 0.0f;
+    int     doing = DO_SIT;
+    Vector3 goal = { -0.15f, 0.0f, 0.15f };   // where the current thing is done
+    Vector3 via = { 0, 0, 0 };
+    bool    useVia = false, arrived = true;
+    float   goalYaw = -1.0f, since = 0.0f, length = 5.0f;
+    float   sit = 1.0f, sleep = 0.0f, look = 0.0f, eat = 0.0f, mood = 0.35f;
+    float   lastPurr = -9.0f, nextSwat = 0.0f, lastZ = 0.0f;
+    uint32_t seed = 12345u;
+    int     treats = 0;
+};
+static RoomCat gRoom;
+static float RoomMood() { return gRoom.mood; }
+static const int kTreatPrice = 5;
+static const Vector3 kBowlAt = { -1.15f, 0.0f, 1.05f };
+
+static float RoomRand()
+{
+    gRoom.seed = gRoom.seed * 1664525u + 1013904223u;
+    return (float)(gRoom.seed >> 8) * (1.0f / 16777216.0f);
+}
+
+// Where each thing is done, and which way the cat faces doing it.
+static bool RoomSpot(int doing, Vector3& at, float& yaw)
+{
+    static const float kBedHeight[4] = { 0.2f, 0.26f, 0.3f, 0.4f };
+    switch (doing) {
+        case DO_NAP:    at = { -1.75f, kBedHeight[gProgress.home[HOME_BED]], -1.3f }; yaw = -0.7f; return true;
+        case DO_WINDOW: at = { 0.85f, 0.0f, -1.55f }; yaw = 1.45f; return true;
+        case DO_PLAY:
+            if (gProgress.home[HOME_TOY] == 0) return false;
+            at = gProgress.home[HOME_TOY] == 1 ? Vector3{ 0.75f, 0.0f, 0.75f } : gProgress.home[HOME_TOY] == 2 ? Vector3{ 1.05f, 0.0f, 0.95f } : Vector3{ 0.35f, 0.0f, 0.75f };
+            yaw = gProgress.home[HOME_TOY] == 2 ? 0.35f : -0.15f;
+            return true;
+        case DO_SNIFF:  if (gProgress.home[HOME_PLANT] == 0) return false; at = { 1.05f, 0.0f, -1.2f }; yaw = 0.35f; return true;
+        case DO_LAMP:   if (gProgress.home[HOME_LAMP] != 1) return false; at = { -0.55f, 0.0f, -1.3f }; yaw = -1.2f; return true;
+        case DO_EAT:    at = { kBowlAt.x + 0.62f, 0.0f, kBowlAt.z - 0.05f }; yaw = kPi; return true;
+        case DO_SIT:    at = { -0.15f + (RoomRand() - 0.5f) * 0.8f, 0.0f, 0.2f + (RoomRand() - 0.5f) * 0.5f }; yaw = -1.1f - RoomRand() * 0.6f; return true;
+        case DO_STROLL: at = { -1.6f + RoomRand() * 3.0f, 0.0f, -0.6f + RoomRand() * 1.4f }; yaw = (RoomRand() - 0.5f) * 3.0f; return true;
+        default: return false;
+    }
+}
+
+static const char* RoomCaption()
+{
+    static const char* kBeds[4] = { "in its box", "on its cushion", "in its basket", "in its four-poster" };
+    switch (gRoom.doing) {
+        case DO_NAP:    return gRoom.arrived ? TextFormat(L("napping %s"), L(kBeds[gProgress.home[HOME_BED]])) : L("off for a nap");
+        case DO_PLAY:   return L("playing");
+        case DO_WINDOW: return L("watching the window");
+        case DO_SNIFF:  return L("sniffing the plant");
+        case DO_LAMP:   return L("warming up under the lamp");
+        case DO_EAT:    return gRoom.arrived ? L("eating a treat") : L("heading for the bowl");
+        case DO_PET:    return L("purring");
+        case DO_STROLL: return L("pottering about");
+        default:        return L("sitting comfortably");
+    }
+}
+
+static void RoomDo(int doing, float length)
+{
+    Vector3 at;
+    float yaw;
+    if (!RoomSpot(doing, at, yaw)) { doing = DO_SIT; RoomSpot(doing, at, yaw); }
+    gRoom.doing = doing;
+    gRoom.goal = at;
+    gRoom.goalYaw = yaw;
+    gRoom.length = length;
+    gRoom.since = 0.0f;
+    gRoom.arrived = false;
+    // Things in the middle of the room are walked around rather than through.
+    const Vector3 a = gRoom.pos, b = at;
+    gRoom.useVia = false;
+    static const Vector3 kObstacles[3] = { { -1.75f, 0, -1.3f }, { 1.8f, 0, 0.55f }, { 1.95f, 0, -1.6f } };
+    for (const Vector3& o : kObstacles) {
+        const Vector3 ab = Vector3Subtract(b, a);
+        const float len2 = std::max(1e-4f, Vector3DotProduct(ab, ab));
+        const float k = std::clamp(Vector3DotProduct(Vector3Subtract(o, a), ab) / len2, 0.0f, 1.0f);
+        const Vector3 near = Vector3Add(a, Vector3Scale(ab, k));
+        if (Vector3Distance(near, o) < 0.75f && Vector3Distance(b, o) > 0.9f && Vector3Distance(a, o) > 0.9f) { gRoom.useVia = true; gRoom.via = { 0.0f, 0.0f, 0.55f }; }
+    }
+}
+
+static void PetCat()
+{
+    if (gRoom.doing == DO_NAP && gRoom.arrived) { gRoom.mood = std::min(1.0f, gRoom.mood + 0.05f); }   // a sleeping cat gets a gentle stroke and sleeps on
+    else { gRoom.doing = DO_PET; gRoom.arrived = true; gRoom.since = 0.0f; gRoom.length = 3.0f; gRoom.goalYaw = -1.3f; }
+    gRoom.mood = std::min(1.0f, gRoom.mood + 0.15f);
+    if (gScene.time - gRoom.lastPurr > 1.5f) { PlaySfx(SFX_PURR, 0.0f, 0.55f); gRoom.lastPurr = gScene.time; }
+    const Vector3 head = { gRoom.pos.x, gRoom.pos.y + 1.1f, gRoom.pos.z + 0.2f };
+    Celebrate(head, 0, 3);
+}
+
+static bool GiveTreat()
+{
+    if (gProgress.fish < kTreatPrice) { PlaySfx(SFX_MISS, 0.0f, 0.6f); return false; }
+    gProgress.fish -= kTreatPrice;
+    gRoom.treats++;
+    PlaySfx(SFX_BAT, 5.0f, 0.7f);
+    RoomDo(DO_EAT, 5.0f);
+    return true;
+}
+
+static void UpdateRoomCat(float dt)
+{
+    RoomCat& r = gRoom;
+    r.since += dt;
+    // Moving: to the waypoint first if there is one, then to the spot.
+    if (!r.arrived) {
+        const Vector3 target = r.useVia ? r.via : r.goal;
+        Vector3 d = Vector3Subtract(Vector3{ target.x, 0, target.z }, Vector3{ r.pos.x, 0, r.pos.z });
+        const float dist = Vector3Length(d);
+        const float want = atan2f(-d.z, d.x);
+        float turn = want - r.yaw;
+        while (turn > kPi) turn -= 2 * kPi;
+        while (turn < -kPi) turn += 2 * kPi;
+        r.yaw += turn * std::min(1.0f, dt * 7.0f);
+        r.sit = std::max(0.0f, r.sit - dt * 4.0f);
+        r.sleep = std::max(0.0f, r.sleep - dt * 3.0f);
+        r.look = std::max(0.0f, r.look - dt * 3.0f);
+        r.eat = std::max(0.0f, r.eat - dt * 3.0f);
+        if (r.sit < 0.3f && r.sleep < 0.1f) {
+            const float speed = 1.0f * std::min(1.0f, dist * 3.0f + 0.3f) * (fabsf(turn) > 1.2f ? 0.3f : 1.0f);
+            const float move = std::min(dist, speed * dt);
+            if (dist > 1e-4f) r.pos = Vector3Add(r.pos, Vector3Scale(d, move / dist));
+            r.step += move * 3.0f;
+        }
+        r.pos.y += (target.y - r.pos.y) * std::min(1.0f, dt * 2.5f) * (dist < 0.5f ? 1.0f : 0.0f);
+        if (dist < 0.04f) {
+            if (r.useVia) r.useVia = false;
+            else { r.arrived = true; r.since = 0.0f; }
+        }
+        return;
+    }
+    // There: settle into it.
+    float turn = r.goalYaw - r.yaw;
+    while (turn > kPi) turn -= 2 * kPi;
+    while (turn < -kPi) turn += 2 * kPi;
+    r.yaw += turn * std::min(1.0f, dt * 4.0f);
+    r.pos.y += (r.goal.y - r.pos.y) * std::min(1.0f, dt * 5.0f);
+    auto ease = [&](float& v, float to, float speed) { v += (to - v) * std::min(1.0f, dt * speed); };
+    const int d = r.doing;
+    ease(r.sit, d == DO_SIT || d == DO_WINDOW || d == DO_LAMP || d == DO_PET || d == DO_SNIFF ? 1.0f : 0.0f, 3.0f);
+    ease(r.sleep, d == DO_NAP ? 1.0f : 0.0f, 1.2f);
+    ease(r.look, d == DO_WINDOW ? 1.0f : d == DO_SNIFF ? 0.35f : 0.0f, 2.0f);
+    ease(r.eat, d == DO_EAT ? 1.0f : 0.0f, 4.0f);
+    if (d == DO_PLAY && r.since >= r.nextSwat) {   // bat at the toy now and then
+        CatDo(RoomRand() < 0.5f ? ACT_BAT : ACT_SWAT);
+        PlaySfx(SFX_BAT, 2.0f + RoomRand() * 5.0f, 0.25f);
+        r.nextSwat = r.since + 0.7f + RoomRand() * 0.9f;
+        r.mood = std::min(1.0f, r.mood + 0.03f);
+    }
+    if (d == DO_EAT && r.since > 0.4f && fmodf(r.since, 0.8f) < dt) PlaySfx(SFX_CLICK, -5.0f, 0.35f);   // munch
+    if (d == DO_EAT) r.mood = std::min(1.0f, r.mood + dt * 0.08f);
+    if (d == DO_PET && fmodf(r.since, 1.0f) < dt) Celebrate(Vector3{ r.pos.x, r.pos.y + 1.1f, r.pos.z + 0.2f }, 0, 1);
+    r.mood = std::max(0.2f, r.mood - dt * 0.004f);
+    if (r.since < r.length) return;
+
+    // Something else to do, chosen by what the room has and a little by mood.
+    if (d == DO_PET || d == DO_EAT) { RoomDo(DO_SIT, 3.0f + RoomRand() * 2.0f); return; }
+    static const float kWeight[DO_KINDS] = { 1.0f, 1.2f, 1.0f, 1.4f, 1.1f, 0.6f, 0.6f, 0.0f, 0.0f };
+    float total = 0.0f, w[DO_KINDS];
+    for (int k = 0; k < DO_KINDS; k++) {
+        Vector3 at;
+        float yaw;
+        w[k] = k != d && RoomSpot(k, at, yaw) ? kWeight[k] : 0.0f;
+        if (k == DO_PLAY) w[k] *= 0.6f + r.mood;
+        total += w[k];
+    }
+    float pick = RoomRand() * total;
+    int next = DO_SIT;
+    for (int k = 0; k < DO_KINDS; k++) { if (pick < w[k]) { next = k; break; } pick -= w[k]; }
+    static const float kLength[DO_KINDS] = { 5.0f, 0.5f, 14.0f, 7.0f, 8.0f, 4.0f, 7.0f, 5.0f, 3.0f };
+    RoomDo(next, kLength[next] * (0.8f + 0.5f * RoomRand()));
+}
+
 static void RenderHome()
 {
     gPalette = PaletteAt(gScene.day);
@@ -3959,8 +4654,31 @@ static void RenderHome()
     DrawShape(sHome, none);
     DrawShape(sHomeGlow, none, Vector3{ 1, 1, 1 }, 1.0f);
     DrawShape(sHomeSky, none, Mix(gPalette.skyBottom, gPalette.skyTop, 0.5f), 1.0f);
+    // The bowl by the front wall, with a fish in it while a treat is being eaten.
+    AddCylinder(gTris, kBowlAt, 0.26f, 0.12f, 10, Rgb(120, 190, 200), Rgb(96, 160, 176));
+    AddCylinder(gTris, { kBowlAt.x, 0.12f, kBowlAt.z }, 0.2f, 0.01f, 10, Rgb(70, 110, 130), Rgb(70, 110, 130));
+    if (gRoom.doing == DO_EAT && gRoom.arrived && gRoom.since < gRoom.length - 0.6f)
+        AddBlob(gTris, { kBowlAt.x, 0.16f, kBowlAt.z }, { 0.14f * (1.0f - 0.6f * gRoom.since / gRoom.length), 0.05f, 0.06f }, Rgb(96, 170, 214));
+    DrawShape(gTris, none);
+    gTris.clear();
     gIndoors = true;
-    DrawCat(-0.15f, false);
+    CatPose pose;
+    pose.at = gRoom.pos;
+    pose.yaw = gRoom.yaw;
+    pose.step = gRoom.step;
+    pose.walking = !gRoom.arrived && gRoom.sit < 0.3f && gRoom.sleep < 0.1f;
+    pose.sit = gRoom.sit;
+    pose.sleep = gRoom.sleep;
+    pose.look = gRoom.look;
+    pose.eat = gRoom.eat;
+    pose.pleased = gRoom.doing == DO_PET;
+    // The head turns towards whoever is looking, unless it is busy looking at something.
+    float toCamera = -kPi / 2 - gRoom.yaw;
+    while (toCamera > kPi) toCamera -= 2 * kPi;
+    while (toCamera < -kPi) toCamera += 2 * kPi;
+    pose.headYaw = gRoom.doing == DO_WINDOW || gRoom.doing == DO_EAT || gRoom.doing == DO_PLAY ? 0.0f : std::clamp(toCamera * 0.6f, -0.9f, 0.9f);
+    if (gRoom.doing == DO_STROLL || !gRoom.arrived) pose.headYaw *= 0.4f;
+    DrawCatPose(pose);
     gIndoors = false;
     rlEnd();
     EndMode3D();
@@ -3990,8 +4708,30 @@ static const Color kCream     = { 255, 252, 246, 255 };
 static const char* kRankLetter[5] = { "S", "A", "B", "C", "D" };
 static const Color kRankColour[5] = { { 244, 178, 60, 255 }, { 92, 188, 140, 255 }, { 96, 168, 226, 255 }, { 160, 132, 220, 255 }, { 226, 122, 142, 255 } };
 // align: 0 left, 1 centre, 2 right
+#if __has_include("strings_es.h")
+#include "strings_es.h"
+#define ONIRIA_SPANISH 1
+#else
+static const char* const kSpanish[][2] = { { "", "" } };
+static const char* const kSpanishName = nullptr;
+#endif
+
+// The text on screen in the chosen language. Strings are looked up by their
+// English wording; anything without a translation stays in English. Text()
+// and Button() translate what they are given, so plain strings need nothing;
+// strings put together with TextFormat translate their pattern with L() first.
+static const char* L(const char* en)
+{
+    if (gCfg.lang != 1 || !en || !*en) return en;
+    static std::unordered_map<std::string, const char*> table;
+    if (table.empty()) for (const auto& pair : kSpanish) table.emplace(pair[0], pair[1]);
+    const auto it = table.find(en);
+    return it == table.end() ? en : it->second;
+}
+
 static void Text(const char* text, int x, int y, int size, Color color, int align = 1, bool shadow = true)
 {
+    text = L(text);
     const int w = MeasureText(text, size);
     if (align == 1) x -= w / 2;
     else if (align == 2) x -= w;
@@ -4017,6 +4757,7 @@ static void Card(int x, int y, int w, int h, Color fill, Color line, bool shadow
 // style: 0 quiet, 1 primary, 2 selected. Buttons lift under the pointer and sink when pressed.
 static bool Button(int x, int y, int w, int h, const char* label, int style = 0)
 {
+    label = L(label);
     const Rectangle r = { (float)x, (float)y, (float)w, (float)h };
     const bool hot = CheckCollisionPointRec(Mouse(), r), down = hot && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
     Color fill = hot ? Color{ 255, 240, 222, 255 } : kPaperDeep, line = kLine, text = kCocoa;
@@ -4083,9 +4824,9 @@ static void LevelBar(int x, int y, int w, float fill)
 }
 
 // Small picture of what each action answers, used in the key legend.
-static void ActionIcon(int action, int cx, int cy)
+static void ActionIcon(int action, int cx, int cy, bool ink = false)
 {
-    const Color c = ToColor(kActionColor[action]);
+    const Color c = ink ? kCocoa : ToColor(kActionColor[action]);
     const float x = (float)cx, y = (float)cy;
     switch (action) {
         case ACT_HOP:
@@ -4152,6 +4893,7 @@ static void PickSong(int index)
 
 static State gSettingsFrom = ST_MENU;   // where the settings screen returns to
 static int   gWardrobeTab = SLOT_HAT, gWardrobeSel = -1, gSettingsTab = 0;
+static int   gBinding = -1;   // the action waiting for a new key on the settings screen
 static int   gHomeTab = HOME_RUG, gHomeSel = -1;
 static float gResetArmedUntil = -1.0f;
 
@@ -4176,16 +4918,17 @@ static void DrawMenu()
     const int leftCx = shelfX / 2, titleSize = shelfX >= 330 ? 50 : 40;
     DrawTitle(leftCx, 34, titleSize);
     Text("a cozy walk through your music", leftCx, 40 + titleSize, 10, kInk);
-    if (!gError.empty()) {
-        const std::string msg = Fit(gError, 10, shelfX - 24);
+    if (!gError.empty() || !gNotice.empty()) {
+        const bool error = !gError.empty();
+        const std::string msg = Fit(L((error ? gError : gNotice).c_str()), 10, shelfX - 24);
         const int w = MeasureText(msg.c_str(), 10) + 16;
-        Card(leftCx - w / 2, 58 + titleSize, w, 18, kPaper, kCoralLine);
-        Text(msg.c_str(), leftCx, 62 + titleSize, 10, kCoralLine, 1, false);
+        Card(leftCx - w / 2, 58 + titleSize, w, 18, kPaper, error ? kCoralLine : kLine);
+        Text(msg.c_str(), leftCx, 62 + titleSize, 10, error ? kCoralLine : kCocoa, 1, false);
     }
 
     {   // Today's goals.
         EnsureToday();
-        const int w = 232, x = leftCx - w / 2, y = 53 + titleSize + (gError.empty() ? 0 : 22);
+        const int w = 232, x = leftCx - w / 2, y = 53 + titleSize + (gError.empty() && gNotice.empty() ? 0 : 22);
         Card(x, y, w, 54, Fade(kPaper, 0.93f), kLine);
         Text("Today", x + 8, y + 4, 10, kCocoaSoft, 0, false);
         if ((gDaily.done & 8) != 0) Text("all done, see you tomorrow", x + w - 8, y + 4, 10, kCocoaSoft, 2, false);
@@ -4196,7 +4939,7 @@ static void DrawMenu()
             const int ly = y + 16 + i * 12;
             if (done) Paw2((float)x + 11, (float)ly + 5, 4.0f, kCoral);
             else Poly2((float)x + 11, (float)ly + 5, 2.5f, 2.5f, 8, 0, Fade(kLine, 0.9f));
-            Text(GoalText(g), x + 20, ly, 10, done ? kCocoaSoft : kCocoa, 0, false);
+            Text(Fit(GoalText(g), 10, w - 20 - 46).c_str(), x + 20, ly, 10, done ? kCocoaSoft : kCocoa, 0, false);
             if (done) Text("done", x + w - 8, ly, 10, kCocoaSoft, 2, false);
             else FishAmount(g.fish, x + w - 6, ly, kCocoa, true);
         }
@@ -4208,18 +4951,19 @@ static void DrawMenu()
         int into, span;
         const int level = LevelOf(gProgress.xp, &into, &span), w = 196, x = leftCx - w / 2, y = by0 - 26;
         Card(x, y, w, 18, kPaper, kLine);
-        Text(TextFormat("Level %d", level), x + 8, y + 4, 10, kCocoa, 0, false);
+        Text(TextFormat(L("Level %d"), level), x + 8, y + 4, 10, kCocoa, 0, false);
         LevelBar(x + 62, y + 6, 66, (float)into / span);
         FishAmount(gProgress.fish, x + w - 6, y + 4, kCocoa);
     }
-    if (Button(leftCx - 100, by0, 64, 22, "Wardrobe") || Key(KEY_C)) { gState = ST_WARDROBE; gWardrobeSel = -1; }
+    if (Button(leftCx - 134, by0, 64, 22, "Wardrobe") || Key(KEY_C)) { gState = ST_WARDROBE; gWardrobeSel = -1; }
     if (HasNewItems()) {   // something new is waiting in there
-        Poly2((float)leftCx - 38, (float)by0 + 1, 4.5f, 4.5f, 8, 0, kCoralLine);
-        Poly2((float)leftCx - 38, (float)by0 + 1, 3.5f, 3.5f, 8, 0, kCoral);
+        Poly2((float)leftCx - 72, (float)by0 + 1, 4.5f, 4.5f, 8, 0, kCoralLine);
+        Poly2((float)leftCx - 72, (float)by0 + 1, 3.5f, 3.5f, 8, 0, kCoral);
     }
-    if (Button(leftCx - 32, by0, 64, 22, "Home") || Key(KEY_H)) { gState = ST_HOME; gHomeSel = -1; }
-    if (Button(leftCx + 36, by0, 64, 22, "Settings") || Key(KEY_S)) OpenSettings();
-    Text(TextFormat("now passing: %s, %s", kBiomeName[BiomeNear(gScene.worldX)], kVariantName[BiomeNear(gScene.worldX)][VariantNear(gScene.worldX)]), leftCx, gVH - 30, 10, kInk);
+    if (Button(leftCx - 66, by0, 64, 22, "Home") || Key(KEY_H)) { gState = ST_HOME; gHomeSel = -1; }
+    if (Button(leftCx + 2, by0, 64, 22, "Postcards") || Key(KEY_A)) { gState = ST_ALBUM; gBakeCards = true; }
+    if (Button(leftCx + 70, by0, 64, 22, "Settings") || Key(KEY_S)) OpenSettings();
+    Text(TextFormat(L("now passing: %s, %s"), L(kBiomeName[BiomeNear(gScene.worldX)]), L(kVariantName[BiomeNear(gScene.worldX)][VariantNear(gScene.worldX)])), leftCx, gVH - 30, 10, kInk);
     Text("Esc pauses  -  F11 fullscreen", leftCx, gVH - 16, 10, kSoft);
     if (gState != ST_MENU) return;
 
@@ -4272,10 +5016,27 @@ static void DrawMenu()
             DrawRectangle(listX + 12, y + 5, 4, 2, kCoral);
         }
         const int secs = (int)e.duration;
-        if (guide && gProgress.songs == 0) Text("start here", listX + rowW - 6, y + 6, 10, kCoralLine, 2, false);
-        else Text(TextFormat("%d:%02d", secs / 60, secs % 60), listX + rowW - 6, y + 6, 10, kCocoaSoft, 2, false);
-        Text(Fit(e.name, 10, rowW - 30 - 40).c_str(), listX + 26, y + 6, 10, kCocoa, 0, false);
-        if (hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState) { gMenuSel = i; pick = i; PlaySfx(SFX_CLICK); }
+        // Songs can be queued for a long walk: a little box on the right, or W.
+        const int queued = (int)(std::find(gQueue.begin(), gQueue.end(), e.path) - gQueue.begin());
+        const bool inQueue = queued < (int)gQueue.size(), canQueue = e.path[0] != '<';
+        const Rectangle box = { (float)(listX + rowW - 20), (float)(y + 3), 16, 16 };
+        const bool onBox = canQueue && (hot || inQueue) && CheckCollisionPointRec(Mouse(), box);
+        if (inQueue) {
+            Card(listX + rowW - 20, y + 3, 16, 16, kCoral, kCoralLine, false);
+            Text(TextFormat(L("%d"), queued + 1), listX + rowW - 12, y + 6, 10, kCream, 1, false);
+        } else if (canQueue && hot) {
+            Card(listX + rowW - 20, y + 3, 16, 16, onBox ? kPeach : kPaper, kLine, false);
+            Text("+", listX + rowW - 12, y + 6, 10, kCocoa, 1, false);
+        }
+        const int lenRight = listX + rowW - (inQueue || (canQueue && hot) ? 26 : 6);
+        if (guide && gProgress.songs == 0) Text("start here", lenRight, y + 6, 10, kCoralLine, 2, false);
+        else if (secs > 0) Text(TextFormat(L("%d:%02d"), secs / 60, secs % 60), lenRight, y + 6, 10, kCocoaSoft, 2, false);
+        Text(Fit(e.name, 10, rowW - 30 - 46).c_str(), listX + 26, y + 6, 10, kCocoa, 0, false);
+        if (onBox && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState) {
+            if (inQueue) gQueue.erase(gQueue.begin() + queued);
+            else if ((int)gQueue.size() < kWalkMaxSongs) gQueue.push_back(e.path);
+            PlaySfx(SFX_CLICK, inQueue ? 0.0f : 4.0f + (float)gQueue.size());
+        } else if (hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState) { gMenuSel = i; pick = i; PlaySfx(SFX_CLICK); }
     }
     if (count > visible) {   // scroll bar
         const int trackH = visible * rowH - 2, thumbH = std::max(8, trackH * visible / count);
@@ -4285,11 +5046,39 @@ static void DrawMenu()
     }
 
     const int by = shelfY + shelfH - footer + 8;
-    if (Button(shelfX + 14, by, shelfW - 28, 24, "+ Add a song", 1) || Key(KEY_O)) OpenSongDialog();
-    Text("or drop a file on the window", shelfX + shelfW / 2, by + 34, 10, kCocoaSoft, 1, false);
+    if (count > 0 && Key(KEY_W) && gLibrary[gMenuSel].path[0] != '<') {   // W queues the selected song for a long walk
+        auto it = std::find(gQueue.begin(), gQueue.end(), gLibrary[gMenuSel].path);
+        if (it != gQueue.end()) gQueue.erase(it);
+        else if ((int)gQueue.size() < kWalkMaxSongs) gQueue.push_back(gLibrary[gMenuSel].path);
+        PlaySfx(SFX_CLICK, 4.0f + (float)gQueue.size());
+    }
+    if (!gQueue.empty()) {
+        float seconds = 0.0f;
+        bool unknown = false;
+        for (const std::string& q : gQueue) { const SongEntry* e = FindSong(q); if (e && e->duration > 0.0f) seconds += e->duration; else unknown = true; }
+        const int secs = (int)seconds;
+        if (Button(shelfX + 14, by, shelfW - 28 - 52, 24, gQueue.size() < 2 ? "Pick one more song" : TextFormat(L("Walk %d songs together"), (int)gQueue.size()), gQueue.size() < 2 ? 0 : 1) ||
+            (Key(KEY_ENTER) && IsKeyDown(KEY_LEFT_SHIFT)))
+            BeginLoadWalk();
+        if (Button(shelfX + shelfW - 14 - 48, by, 48, 24, "Clear") || Key(KEY_BACKSPACE)) gQueue.clear();
+        const bool tooLong = seconds > kWalkMaxSeconds;
+        Text(tooLong ? TextFormat(L("%d:%02d  -  over 10 min: the end is cut"), secs / 60, secs % 60)
+                     : TextFormat(L("%s%d:%02d  -  up to %d songs, 10 min"), unknown ? L("at least ") : "", secs / 60, secs % 60, kWalkMaxSongs),
+             shelfX + shelfW / 2, by + 34, 10, tooLong ? kCoralLine : kCocoaSoft, 1, false);
+        if (gState != ST_MENU) return;
+    } else {
+        const int half = (shelfW - 28 - 4) / 2;
+        if (Button(shelfX + 14, by, half, 24, "+ Add a song", 1) || Key(KEY_O)) OpenSongDialog();
+        if (Button(shelfX + 18 + half, by, half, 24, "+ Add a folder")) {
+            std::string folder;
+            if (PlatformPickFolder(GetWindowHandle(), folder)) UseFolder(folder);
+        }
+        Text(gFolder.empty() ? "or drop files or a folder here" : TextFormat(L("keeping up with %s"), GetFileName(gFolder.c_str())), shelfX + shelfW / 2, by + 34, 10,
+             kCocoaSoft, 1, false);
+    }
 
     if (gState != ST_MENU) return;   // the dialog started a load
-    if (Key(KEY_ENTER) || Key(KEY_SPACE)) pick = gMenuSel;
+    if ((Key(KEY_ENTER) && !IsKeyDown(KEY_LEFT_SHIFT)) || Key(KEY_SPACE)) pick = gMenuSel;
     if (Key(KEY_DELETE) && count > 0 && gLibrary[gMenuSel].path != kDemoKey && gLibrary[gMenuSel].path != kTutorialKey) {
         gLibrary.erase(gLibrary.begin() + gMenuSel);   // forgets the song; the file itself is untouched
         SaveLibrary();
@@ -4384,31 +5173,35 @@ static void DrawReady()
 
     Text(Fit(gSongName, 20, inner).c_str(), cx, top + 12, 20, kCocoa, 1, false);
     const int secs = (int)gSong.duration;
-    Text(TextFormat("%d:%02d  -  %d things on the path", secs / 60, secs % 60, (int)gSong.charts[gCfg.diff].time.size()), cx, top + 38, 10, kCocoaSoft, 1, false);
+    Text(gSong.bpm > 0.0 ? TextFormat(L("%d:%02d  -  %.0f bpm  -  %d things on the path"), secs / 60, secs % 60, gSong.bpm, (int)gSong.charts[gCfg.diff].time.size())
+                         : TextFormat(L("%d:%02d  -  %d things on the path"), secs / 60, secs % 60, (int)gSong.charts[gCfg.diff].time.size()),
+         cx, top + 38, 10, kCocoaSoft, 1, false);
     const SongEntry* entry = FindSong(gSongPath);
     if (entry && entry->best[gCfg.diff] >= 0.0f) {
         const int rank = RankOf(entry->best[gCfg.diff]);
-        Text(TextFormat("best on %s:  %s  %.1f%%", kDiffName[gCfg.diff], kRankLetter[rank], entry->best[gCfg.diff] * 100.0f), cx, top + 51, 10, kRankColour[rank], 1, false);
+        Text(TextFormat(L("best on %s:  %s  %.1f%%"), L(kDiffName[gCfg.diff]), kRankLetter[rank], entry->best[gCfg.diff] * 100.0f), cx, top + 51, 10, kRankColour[rank], 1, false);
     } else {
-        Text(TextFormat("not played yet on %s", kDiffName[gCfg.diff]), cx, top + 51, 10, kCocoaSoft, 1, false);
+        Text(TextFormat(L("not played yet on %s"), L(kDiffName[gCfg.diff])), cx, top + 51, 10, kCocoaSoft, 1, false);
     }
 
     const int dw = (inner - 8) / 3;
     for (int d = 0; d < DIFF_COUNT; d++)
-        if (Button(x0 + d * (dw + 4), top + 68, dw, 22, kDiffName[d], gCfg.diff == d ? 2 : 0)) gCfg.diff = d;
+        if (Button(x0 + d * (dw + 4), top + 68, dw, 22, L(kDiffName[d]), gCfg.diff == d ? 2 : 0)) gCfg.diff = d;
     if (Key(KEY_LEFT)) gCfg.diff = std::max(0, gCfg.diff - 1);
     if (Key(KEY_RIGHT)) gCfg.diff = std::min(DIFF_COUNT - 1, gCfg.diff + 1);
 
     // What this difficulty asks of the player.
-    const int actions = kActionCount[gCfg.diff], slot = 66;
+    const int actions = kActionCount[gCfg.diff];
+    int slot = 66;   // wide enough for the longest name in the chosen language
+    for (int a = 0; a < actions; a++) slot = std::max(slot, MeasureText(TextFormat("%s %s", ActionKey(a), L(kActionName[a])), 10) + 30);
     for (int a = 0; a < actions; a++) {
         const int x = cx - actions * slot / 2 + a * slot;
         ActionIcon(a, x + 10, top + 106);
-        Text(TextFormat("%s %s", kActionKey[a], kActionName[a]), x + 22, top + 102, 10, kCocoa, 0, false);
+        Text(TextFormat(L("%s %s"), ActionKey(a), L(kActionName[a])), x + 22, top + 102, 10, kCocoa, 0, false);
     }
 
     int delta;
-    if (Stepper(x0, top + 124, inner, "Scenery", gCfg.scenery == 0 ? "Journey" : kBiomeName[gCfg.scenery - 1], delta, 112))
+    if (Stepper(x0, top + 124, inner, "Scenery", gCfg.scenery == 0 ? "Journey" : L(kBiomeName[gCfg.scenery - 1]), delta, 112))
         gCfg.scenery = (gCfg.scenery + delta + BIOME_COUNT + 1) % (BIOME_COUNT + 1);
 
     const int tw = (inner - 4) / 2;
@@ -4418,6 +5211,7 @@ static void DrawReady()
     if (gState != ST_READY) return;
     if (Button(cx - 70, top + 184, 140, 26, "Play", 1) || Key(KEY_ENTER) || Key(KEY_SPACE)) {
         SaveSettings();
+        gPractice = false;
         StartGame();
     } else if (Button(cx - 70, top + 216, 140, 18, "Back to your songs") || Key(KEY_ESCAPE)) {
         gState = ST_MENU;
@@ -4437,7 +5231,7 @@ static void DrawHud(double t)
     DrawTriangle(Vector2{ fx + 1, fy - 2 }, Vector2{ fx + 4, fy - 2 }, Vector2{ fx + 3, fy - 6 }, kInk);
     DrawRectangle(px - 4, lineY - 3, 8, 6, kInk);
 
-    Text(TextFormat("%06d", gScore), 10, 8, 20, kInk, 0);
+    Text(TextFormat(L("%06d"), gScore), 10, 8, 20, kInk, 0);
 
     // Mood: five hearts that fill as the streak grows.
     for (int i = 0; i < 5; i++) {
@@ -4451,25 +5245,67 @@ static void DrawHud(double t)
         const char* word = gMilestone >= 100 ? "MEOWGNIFICENT!" : gMilestone >= 50 ? "PAWSOME!" : gMilestone >= 25 ? "LOVELY!" : "CUTE!";
         static const Color kCheer[3] = { { 255, 214, 230, 255 }, { 255, 240, 170, 255 }, { 200, 232, 255, 255 } };
         const float in = std::min(1.0f, gMilestoneAge * 6.0f), out = std::clamp((1.6f - gMilestoneAge) / 0.4f, 0.0f, 1.0f);
-        Text(TextFormat("x%d  %s", gMilestone, word), cx, 44 - (int)(8.0f * sinf(in * kPi)), 20, Fade(kCheer[(int)(gMilestoneAge * 8.0f) % 3], out));
+        Text(TextFormat(L("x%d  %s"), gMilestone, word), cx, 44 - (int)(8.0f * sinf(in * kPi)), 20, Fade(kCheer[(int)(gMilestoneAge * 8.0f) % 3], out));
     }
     if (gTutorial) {
-        static const char* kTeach[kTutorialParts] = { "Logs: press D to hop over them", "Yarn balls: press F to bat them", "Butterflies: press J to swat at them",
-                                                      "Bells: press K to ring them", "Now all four together!", "Long yarn: press F and keep it down to the end" };
+        const char* kTeach[kTutorialParts] = { TextFormat(L("Logs: press %s to hop over them"), ActionKey(0)), TextFormat(L("Yarn balls: press %s to bat them"), ActionKey(1)),
+                                               TextFormat(L("Butterflies: press %s to swat at them"), ActionKey(2)), TextFormat(L("Bells: press %s to ring them"), ActionKey(3)),
+                                               L("Now all four together!"), TextFormat(L("Long yarn: press %s and keep it down to the end"), ActionKey(1)) };
         const int part = t < TutorialPartStart(0) ? -1 : (int)((t - TutorialPartStart(0)) / (kTutorialBeats * TutorialBeat()));
-        std::string line = part < 0 ? "Things come along the path in time with the music" : part >= kTutorialParts ? "That is all there is to it. Enjoy the walk!" : kTeach[part];
-        if (t < gTutorialAgainUntil) line = "Once more.  " + line;
+        std::string line = part < 0 ? L("Things come along the path in time with the music") : part >= kTutorialParts ? L("That is all there is to it. Enjoy the walk!") : kTeach[part];
+        if (t < gTutorialAgainUntil) line = L("Once more.  ") + line;
         const bool icon = part >= 0 && part != 4 && part < kTutorialParts;
         const int w = MeasureText(line.c_str(), 10) + (icon ? 40 : 20), y = 56;
         Card(cx - w / 2, y, w, 20, kPaper, kLine);
         if (icon) ActionIcon(part == 5 ? (int)ACT_BAT : part, cx - w / 2 + 14, y + 10);
         Text(line.c_str(), cx + (icon ? 10 : 0), y + 5, 10, kCocoa, 1, false);
     }
-    Text(TextFormat("%.1f%%", Accuracy() * 100.0f), gVW - 10, 8, 10, kInk, 2);
-    if (gCombo >= 3) Text(TextFormat("x%d", gCombo), gVW - 10, 22, gComboPop > 0.3f ? 20 : 10, kInk, 2);
+    if (gSegStart.size() > 1) {   // a long walk names each song as it begins
+        int k = 0;
+        while (k + 1 < (int)gSegStart.size() && t >= gSegStart[k + 1] - 0.5) k++;
+        const double since = t - gSegStart[k];
+        if (since > -0.5 && since < 4.5) {
+            const float fade = (float)std::clamp(std::min(since + 0.5, 4.5 - since) / 0.5, 0.0, 1.0);
+            const std::string line = Fit(TextFormat(L("%d of %d:  %s"), k + 1, (int)gSegStart.size(), gSegName[k].c_str()), 10, gVW - 80);
+            const int w = MeasureText(line.c_str(), 10) + 20;
+            Card(cx - w / 2, 44, w, 18, Fade(kPaper, fade), Fade(kLine, fade));
+            Text(line.c_str(), cx, 48, 10, Fade(kCocoa, fade), 1, false);
+        }
+    }
+    if (gPractice && gPracticePart < (int)gParts.size()) {
+        std::string line = TextFormat(L("Practice  -  part %d of %d  -  %d%% speed"), gPracticePart + 1, (int)gParts.size(), (int)lroundf(kPracticeRate[gPracticeSpeed] * 100.0f));
+        if (gPracticeRuns > 0) line += TextFormat(L("  -  last run %.0f%%"), gPracticeLast * 100.0f);
+        const int w = MeasureText(line.c_str(), 10) + 20;
+        Card(cx - w / 2, 24, w, 18, kPaper, kLine);
+        Text(line.c_str(), cx, 28, 10, kCocoa, 1, false);
+        if (gScene.time - gPracticeShown < 2.2f) {
+            const float age = gScene.time - gPracticeShown, fade = std::clamp((2.2f - age) / 0.4f, 0.0f, 1.0f);
+            const float best = gPracticeBest[gPracticePart];
+            Text(TextFormat(L("Run %d: %.0f%%%s"), gPracticeRuns, gPracticeLast * 100.0f, gPracticeLast >= best && gPracticeRuns > 1 ? L("  -  your best yet!") : ""), cx,
+                 56 - (int)(6.0f * std::max(0.0f, 1.0f - age * 5.0f)), 20, Fade(Color{ 255, 240, 170, 255 }, fade));
+        }
+    }
+    Text(TextFormat(L("%.1f%%"), Accuracy() * 100.0f), gVW - 10, 8, 10, kInk, 2);
+    if (gCombo >= 3) Text(TextFormat(L("x%d"), gCombo), gVW - 10, 22, gComboPop > 0.3f ? 20 : 10, kInk, 2);
 
+    // High contrast: a clear badge over everything that is coming, its shape in dark ink on white.
+    if (gCfg.contrast && gChart && gState == ST_PLAYING) {
+        const int total = (int)gChart->time.size();
+        for (int i = gHead; i < total; i++) {
+            if (gNoteState[i]) continue;
+            Vector3 at = NotePosition(i);
+            if (at.x > gViewCentre + gViewHalf + 0.5f) break;
+            at.y += gNoteAction[i] == ACT_RING ? 1.0f : 0.45f;
+            const Vector2 p = GetWorldToScreenEx(at, gCamera, gVW, gVH);
+            const int x = (int)p.x, y = (int)p.y - 22;
+            Card(x - 11, y - 11, 22, 22, kCream, Color{ 20, 16, 24, 255 }, false);
+            DrawRectangleLines(x - 12, y - 12, 24, 24, Color{ 20, 16, 24, 255 });
+            ActionIcon(gNoteAction[i], x, y, true);
+            Text(ActionKey(gNoteAction[i]), x, y + 14, 10, kCream, 1, true);
+        }
+    }
     // Key hints above the next objects.
-    if ((gCfg.hints || gTutorial) && gChart && gState == ST_PLAYING) {
+    if ((gCfg.hints || gTutorial) && !gCfg.contrast && gChart && gState == ST_PLAYING) {
         const int total = (int)gChart->time.size();
         for (int i = gHead; i < total; i++) {
             if (gNoteState[i]) continue;
@@ -4480,7 +5316,7 @@ static void DrawHud(double t)
             const int x = (int)p.x, y = (int)p.y - 14;
             DrawRectangle(x - 6, y - 1, 12, 12, kShade);
             DrawRectangleLines(x - 6, y - 1, 12, 12, ToColor(kActionColor[gNoteAction[i]]));
-            Text(kActionKey[gNoteAction[i]], x + 1, y + 1, 10, kInk, 1, false);
+            Text(ActionKey(gNoteAction[i]), x + 1, y + 1, 10, kInk, 1, false);
             if (HoldOf(i) > 0.0f) Text("hold", x + 1, y - 12, 10, kInk, 1);
         }
     }
@@ -4497,7 +5333,7 @@ static void DrawHud(double t)
         DrawRectangle(x + 2, y, slot - 4, 20, Color{ 30, 22, 44, (unsigned char)(150 + 60 * g) });
         DrawRectangleLines(x + 2, y, slot - 4, 20, ToColor(kActionColor[a], 0.45f + 0.55f * g));
         ActionIcon(a, x + 14, y + 10);
-        Text(kActionKey[a], x + 32, y + 5, 10, kInk, 1, false);
+        Text(ActionKey(a), x + 32, y + 5, 10, kInk, 1, false);
     }
 
     if (gJudgeKind >= 0 && gJudgeAge < 0.5f) {
@@ -4508,7 +5344,7 @@ static void DrawHud(double t)
         const int size = gJudgeKind == J_PERFECT && gJudgeAge < 0.12f ? 20 : 10;   // a perfect pops big for a moment
         Text(kNames[gJudgeKind], (int)p.x, (int)(p.y - 14 * k) - (size - 10) / 2, size, Fade(kColors[gJudgeKind], 1.0f - k * k));
     }
-    if (gCfg.watch) Text("WATCH MODE", cx, 24, 10, kSoft);
+    if (gCfg.watch) Text("WATCH MODE", cx, gPractice ? 46 : 24, 10, kSoft);
 }
 
 static void DrawPause()
@@ -4516,14 +5352,140 @@ static void DrawPause()
     const int cx = gVW / 2;
     int left, top;
     Panel(190, 150, left, top);
-    Text("Paused", cx, top + 14, 20, kCocoa, 1, false);
+    Text(gPractice ? "Practice paused" : "Paused", cx, top + 14, 20, kCocoa, 1, false);
     if (Button(cx - 65, top + 48, 130, 26, "Resume", 1) || Key(KEY_ESCAPE) || Key(KEY_ENTER)) {
         gCountdown = 3.0f;
         gState = ST_COUNTDOWN;
-    } else if (Button(cx - 65, top + 82, 130, 20, "Restart") || Key(KEY_R)) {
+    } else if (Button(cx - 65, top + 82, 130, 20, gPractice ? "Start the part again" : "Restart") || Key(KEY_R)) {
         StartGame();
-    } else if (Button(cx - 65, top + 108, 130, 20, "Quit to menu") || Key(KEY_Q)) {
-        gState = gTutorial ? ST_MENU : ST_READY;
+    } else if (Button(cx - 65, top + 108, 130, 20, gPractice ? "Back to the results" : "Quit to menu") || Key(KEY_Q)) {
+        if (gPractice) EndPractice();
+        else gState = gTutorial ? ST_MENU : ST_READY;
+    }
+}
+
+static const Color kJudgeColour[4] = { { 236, 170, 40, 255 }, { 80, 160, 220, 255 }, { 96, 178, 120, 255 }, { 204, 96, 116, 255 } };
+
+static std::string Clock(double seconds)
+{
+    const int s = std::max(0, (int)seconds);
+    return TextFormat(L("%d:%02d"), s / 60, s % 60);
+}
+
+// The middle of the hits' timing, in ms; positive = late. Returns how many hits it is based on.
+static int TypicalLateness(int& lateMs)
+{
+    std::vector<float> late;
+    for (size_t i = 0; i < gNoteError.size(); i++)
+        if (gNoteState[i] >= 1 && gNoteState[i] <= 3 && !std::isnan(gNoteError[i])) late.push_back(-gNoteError[i]);
+    lateMs = 0;
+    if (late.empty()) return 0;
+    std::nth_element(late.begin(), late.begin() + late.size() / 2, late.end());
+    lateMs = (int)lroundf(late[late.size() / 2] * 1000.0f);
+    return (int)late.size();
+}
+
+// Page two of the results: a dot for every note, early above and late below,
+// the song in parts coloured by how each went, and practice.
+static void DrawTiming(int left, int top, int pw)
+{
+    const int cx = left + pw / 2, x0 = left + 16, inner = pw - 32;
+    Text("How the timing went", cx, top + 12, 20, kCocoa, 1, false);
+    if (gParts.empty() || !gChart) return;
+    gPracticePart = std::clamp(gPracticePart, 0, (int)gParts.size() - 1);
+    const double duration = std::max(1.0, gSong.duration);
+    auto xOf = [&](double t) { return x0 + 2 + (int)((inner - 4) * std::clamp(t / duration, 0.0, 1.0)); };
+
+    // The graph.
+    const int gy = top + 38, gh = 74, mid = gy + gh / 2;
+    Card(x0, gy, inner, gh, kCream, kLine, false);
+    const float scale = (gh / 2 - 4) / (float)kGood;
+    const Part& sel = gParts[gPracticePart];
+    DrawRectangle(xOf(sel.from), gy + 1, std::max(2, xOf(sel.to) - xOf(sel.from)), gh - 2, Color{ 252, 204, 150, 70 });
+    DrawRectangle(x0 + 1, mid - (int)(kPerfect * scale), inner - 2, (int)(2 * kPerfect * scale), Color{ 255, 236, 150, 60 });
+    for (size_t k = 1; k < gParts.size(); k++) DrawRectangle(xOf(gParts[k].from), gy + 1, 1, gh - 2, Color{ 206, 172, 148, 90 });
+    DrawRectangle(x0 + 1, mid, inner - 2, 1, kLine);
+    const Chart& c = *gChart;
+    for (size_t i = 0; i < c.time.size() && i < gNoteState.size(); i++) {
+        const int st = gNoteState[i], x = xOf(c.time[i]);
+        if (st >= 1 && st <= 3 && !std::isnan(gNoteError[i])) {
+            const int y = mid - (int)lroundf(std::clamp(gNoteError[i], -(float)kGood, (float)kGood) * scale);
+            DrawRectangle(x, y - 1, 2, 2, kJudgeColour[st - 1]);
+        } else if (st == 4) {
+            DrawRectangle(x, gy + gh - 6, 1, 4, kJudgeColour[3]);
+        }
+    }
+    Text("early", x0 + 5, gy + 3, 10, kCocoaSoft, 0, false);
+    Text("late", x0 + 5, gy + gh - 13, 10, kCocoaSoft, 0, false);
+    Text("purrfect", x0 + inner - 5, mid - 13, 10, Color{ 196, 140, 40, 200 }, 2, false);
+    const Rectangle graph = { (float)x0, (float)gy, (float)inner, (float)gh };
+
+    // Early or late on the whole, and a way to fix it if it is the sound arriving late.
+    int lateMs = 0;
+    const int hits = TypicalLateness(lateMs);
+    static int applied = 0;          // the shift last applied from this page, so it is not applied twice
+    static float appliedFor = -1.0f;
+    if (appliedFor != gEarn.at) { appliedFor = gEarn.at; applied = 0; }
+    const int ty = gy + gh + 6;
+    if (gCfg.watch && !gSimHuman) {
+        Text("watch mode: the cat is always on time", cx, ty + 4, 10, kCocoaSoft, 1, false);
+    } else if (hits < 12) {
+        Text("not enough hits to say much about timing", cx, ty + 4, 10, kCocoaSoft, 1, false);
+    } else if (applied) {
+        Text(TextFormat(L("offset shifted by %+d ms; it is %+d ms now"), applied, gCfg.offsetMs), cx, ty + 4, 10, kCocoa, 1, false);
+    } else if (std::abs(lateMs) < 8) {
+        Text(TextFormat(L("right on time on the whole (%+d ms)"), lateMs), cx, ty + 4, 10, kCocoa, 1, false);
+    } else {
+        Text(TextFormat(L("%d ms %s on the whole"), std::abs(lateMs), lateMs > 0 ? L("late") : L("early")), x0, ty + 4, 10, kCocoa, 0, false);
+        if (Button(x0 + inner - 110, ty, 110, 18, TextFormat(L("shift offset %+d"), lateMs))) {
+            applied = lateMs;
+            gCfg.offsetMs = std::clamp(gCfg.offsetMs + lateMs, -300, 300);
+            SaveSettings();
+        }
+    }
+
+    // The song in parts.
+    const int py = ty + 28, phh = 20;
+    for (size_t k = 0; k < gParts.size(); k++) {
+        const Part& part = gParts[k];
+        const int a = xOf(part.from), b = xOf(part.to), w = std::max(3, b - a - 1);
+        const float acc = PartAccuracy(part);
+        const Color fill = Fade(kRankColour[RankOf(acc)], 0.75f);
+        const bool chosen = (int)k == gPracticePart;
+        const Rectangle r = { (float)a, (float)py, (float)w, (float)phh };
+        const bool hot = CheckCollisionPointRec(Mouse(), r);
+        Card(a, py - (hot ? 1 : 0), w, phh, fill, chosen ? kCocoa : kLine, false);
+        if (chosen) DrawRectangleLines(a - 1, py - 1 - (hot ? 1 : 0), w + 2, phh + 2, kCocoa);
+        if (w >= 26) Text(TextFormat(L("%d"), (int)lroundf(acc * 100.0f)), a + w / 2, py + 5 - (hot ? 1 : 0), 10, kCream, 1, false);
+        if (hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState && !chosen) { gPracticePart = (int)k; PlaySfx(SFX_CLICK, (float)k); }
+    }
+    if (CheckCollisionPointRec(Mouse(), graph) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState) {
+        const double at = (Mouse().x - x0 - 2) / (double)(inner - 4) * duration;
+        for (size_t k = 0; k < gParts.size(); k++) if (at >= gParts[k].from && at < gParts[k].to) gPracticePart = (int)k;
+    }
+    if (Key(KEY_LEFT) && gPracticePart > 0) { gPracticePart--; PlaySfx(SFX_CLICK, (float)gPracticePart); }
+    if (Key(KEY_RIGHT) && gPracticePart + 1 < (int)gParts.size()) { gPracticePart++; PlaySfx(SFX_CLICK, (float)gPracticePart); }
+
+    int misses = 0;
+    const float acc = PartAccuracy(sel, &misses);
+    std::string line = TextFormat(L("Part %d of %d  -  %s-%s  -  %.0f%%  -  %d %s"), gPracticePart + 1, (int)gParts.size(), Clock(sel.from).c_str(), Clock(sel.to).c_str(),
+                                  acc * 100.0f, misses, misses == 1 ? L("miss") : L("misses"));
+    if (gPracticePart < (int)gPracticeBest.size() && gPracticeBest[gPracticePart] >= 0.0f) line += TextFormat(L("  -  practised %.0f%%"), gPracticeBest[gPracticePart] * 100.0f);
+    Text(Fit(line, 10, inner).c_str(), cx, py + phh + 7, 10, kCocoa, 1, false);
+
+    // Practice.
+    static const char* kSpeed[3] = { "100%", "75%", "50%" };
+    const int sy = py + phh + 26;
+    Text("Speed", x0, sy + 4, 10, kCocoa, 0, false);
+    Choice(x0 + inner, sy, kSpeed, 3, gPracticeSpeed, 52);
+    if (Key(KEY_DOWN)) gPracticeSpeed = std::min(2, gPracticeSpeed + 1);
+    if (Key(KEY_UP)) gPracticeSpeed = std::max(0, gPracticeSpeed - 1);
+    if (gPracticeSpeed > 0) Text("slower plays the song lower, like a slow tape", cx, sy + 22, 10, kCocoaSoft, 1, false);
+
+    if (Button(cx - 70, top + 240, 140, 24, "Practise this part", 1) || Key(KEY_ENTER)) {
+        StartPractice();
+    } else if (Button(cx - 70, top + 272, 140, 18, "Back") || Key(KEY_ESCAPE)) {
+        gResultsPage = 0;
     }
 }
 
@@ -4533,6 +5495,7 @@ static void DrawResults()
     const int pw = 300, ph = 302;
     Panel(pw, ph, left, top, true);
     const int cx = left + pw / 2;
+    if (gResultsPage == 1) { DrawTiming(left, top, pw); return; }
 
     const float acc = Accuracy();
     const int rank = RankOf(acc);
@@ -4545,18 +5508,18 @@ static void DrawResults()
         Card(left + pw - 82, top + 12, 68, 18, kCoral, kCoralLine, false);
         Text("new best!", left + pw - 48, top + 16, 10, kCream, 1, false);
     }
-    Text(kWords[rank], cx, top + 66, 10, kCocoa, 1, false);
+    Text(L(kWords[rank]), cx, top + 66, 10, kCocoa, 1, false);
     Text(Fit(gSongName, 10, pw - 32).c_str(), cx, top + 80, 10, kCocoaSoft, 1, false);
-    Text(TextFormat("%d", gScore), cx, top + 98, 20, kCocoa, 1, false);
-    Text(gHoldsTotal > 0 ? TextFormat("%.1f%% in time  -  streak %d  -  long yarn %d/%d", acc * 100.0f, gMaxCombo, gHoldsDone, gHoldsTotal)
-                         : TextFormat("%.1f%% in time  -  best streak %d", acc * 100.0f, gMaxCombo),
+    Text(TextFormat(L("%d"), gScore), cx, top + 98, 20, kCocoa, 1, false);
+    Text(gHoldsTotal > 0 ? TextFormat(L("%.1f%% in time  -  streak %d  -  long yarn %d/%d"), acc * 100.0f, gMaxCombo, gHoldsDone, gHoldsTotal)
+                         : TextFormat(L("%.1f%% in time  -  best streak %d"), acc * 100.0f, gMaxCombo),
          cx, top + 124, 10, kCocoa, 1, false);
 
     static const char* kLabel[4] = { "Purrfect", "Nice", "Ok", "Miss" };
     const int colW = (pw - 32) / 4;
     for (int i = 0; i < 4; i++) {
         const int x = left + 16 + colW * i + colW / 2;
-        Text(TextFormat("%d", gCount[i]), x, top + 146, 10, kCocoa, 1, false);
+        Text(TextFormat(L("%d"), gCount[i]), x, top + 146, 10, kCocoa, 1, false);
         Text(kLabel[i], x, top + 159, 10, kCocoaSoft, 1, false);
     }
 
@@ -4573,18 +5536,18 @@ static void DrawResults()
             PlaySfx(SFX_MILESTONE, 0.0f, 0.8f);
             CatDo(ACT_HOP);
         }
-        Text(TextFormat("Level %d", level), left + 16, top + 178, 10, kCocoa, 0, false);
+        Text(TextFormat(L("Level %d"), level), left + 16, top + 178, 10, kCocoa, 0, false);
         LevelBar(left + 70, top + 180, pw - 70 - 76, (float)into / span);
-        Text(TextFormat("+%d xp", gEarn.xp), left + pw - 16, top + 178, 10, kCocoaSoft, 2, false);
-        Text(gEarn.lessonFish ? TextFormat("Fish  (%d for learning to play)", gEarn.lessonFish) : TextFormat("Fish  (you have %d)", gProgress.fish), left + 16, top + 195, 10,
+        Text(TextFormat(L("+%d xp"), gEarn.xp), left + pw - 16, top + 178, 10, kCocoaSoft, 2, false);
+        Text(gEarn.lessonFish ? TextFormat(L("Fish  (%d for learning to play)"), gEarn.lessonFish) : TextFormat(L("Fish  (you have %d)"), gProgress.fish), left + 16, top + 195, 10,
              kCocoa, 0, false);
         FishAmount((int)lroundf(gEarn.fish * ease), left + pw - 16, top + 195, kCocoa, true);
 
         if (gEarn.levelAfter > gEarn.levelBefore && level >= gEarn.levelAfter) {
-            std::string line = TextFormat("Level %d!  +%d fish", gEarn.levelAfter, gEarn.levelFish);
+            std::string line = TextFormat(L("Level %d!  +%d fish"), gEarn.levelAfter, gEarn.levelFish);
             if (!gNewUnlocks.empty()) {
-                line += std::string("  -  new: ") + kItems[gNewUnlocks[0]].name;
-                if (gNewUnlocks.size() > 1) line += TextFormat(" +%d", (int)gNewUnlocks.size() - 1);
+                line += std::string(L("  -  new: ")) + L(kItems[gNewUnlocks[0]].name);
+                if (gNewUnlocks.size() > 1) line += TextFormat(L(" +%d"), (int)gNewUnlocks.size() - 1);
             }
             line = Fit(line, 10, pw - 62);
             const int w = MeasureText(line.c_str(), 10) + 34;
@@ -4593,16 +5556,25 @@ static void DrawResults()
             Text(line.c_str(), cx + 8, top + 217, 10, kCocoa, 1, false);
         } else if (gEarn.goals > 0 && gEarn.levelAfter == gEarn.levelBefore) {
             const bool all = (gDaily.done & 8) != 0;
-            std::string line = all ? TextFormat("all of today's goals done!  +%d fish", gEarn.goalFish)
+            std::string line = all ? TextFormat(L("all of today's goals done!  +%d fish"), gEarn.goalFish)
                                    : TextFormat(gEarn.goals > 1 ? "%d goals done  +%d fish" : "goal done  +%d fish", gEarn.goals > 1 ? gEarn.goals : gEarn.goalFish, gEarn.goalFish);
             const int w = MeasureText(line.c_str(), 10) + 34;
             Card(cx - w / 2, top + 212, w, 20, kPeach, kPeachLine, false);
             Paw2((float)(cx - w / 2 + 12), (float)top + 223, 4.5f, kCoral);
             Text(line.c_str(), cx + 8, top + 217, 10, kCocoa, 1, false);
+        } else if (gEarn.newStamps > 0 && gEarn.newCard >= 0) {
+            const char* place = L(kVariantName[gEarn.newCard / 3][gEarn.newCard % 3]);
+            std::string line = gEarn.newStamp == 0 ? TextFormat(L("a postcard from the %s!"), place)
+                             : gEarn.newStamp == 1 ? TextFormat(L("a night stamp for the %s"), place) : TextFormat(L("a no-miss stamp for the %s"), place);
+            if (gEarn.newStamps > 1) line += TextFormat(L("  +%d more"), gEarn.newStamps - 1);
+            const int w = MeasureText(line.c_str(), 10) + 34;
+            Card(cx - w / 2, top + 212, w, 20, Color{ 214, 236, 244, 255 }, Color{ 120, 170, 196, 255 }, false);
+            Paw2((float)(cx - w / 2 + 12), (float)top + 223, 4.5f, Color{ 96, 150, 190, 255 });
+            Text(line.c_str(), cx + 8, top + 217, 10, kCocoa, 1, false);
         } else if (gEarn.levelAfter == gEarn.levelBefore) {
             const int next = NextLevelReward(gEarn.levelAfter);
-            const char* line = next >= 0 ? TextFormat("next reward: %s at level %d", kItems[next].name, kItems[next].amount)
-                                         : TextFormat("level %d pays %d fish", gEarn.levelAfter + 1, LevelFish(gEarn.levelAfter + 1));
+            const char* line = next >= 0 ? TextFormat(L("next reward: %s at level %d"), L(kItems[next].name), kItems[next].amount)
+                                         : TextFormat(L("level %d pays %d fish"), gEarn.levelAfter + 1, LevelFish(gEarn.levelAfter + 1));
             Text(line, cx, top + 217, 10, kCocoaSoft, 1, false);
         }
     } else {
@@ -4610,8 +5582,17 @@ static void DrawResults()
     }
 
     if (Button(cx - 70, top + 240, 140, 24, gCfg.watch ? "Watch again" : "Walk again", 1) || Key(KEY_ENTER) || Key(KEY_R)) {
+        gPractice = false;
         StartGame();
-    } else if (Button(cx - 70, top + 272, 140, 18, gTutorial ? "Back to your songs" : "Back") || Key(KEY_ESCAPE)) {
+    } else if (!gTutorial && (Button(cx - 70, top + 272, 68, 18, "Timing") || Key(KEY_T))) {
+        // Open on the part that went worst.
+        gResultsPage = 1;
+        float worst = 2.0f;
+        for (size_t k = 0; k < gParts.size(); k++) {
+            const float acc = PartAccuracy(gParts[k]);
+            if (acc < worst) { worst = acc; gPracticePart = (int)k; }
+        }
+    } else if (Button(gTutorial ? cx - 70 : cx + 2, top + 272, gTutorial ? 140 : 68, 18, gTutorial ? "Back to your songs" : "Back") || Key(KEY_ESCAPE)) {
         gState = gTutorial ? ST_MENU : ST_READY;   // the lesson has no song screen
     }
 }
@@ -4670,7 +5651,7 @@ static void DrawWardrobe()
         if (!open && it.how == HOW_BUY) {
             FishAmount(it.amount, x0 + inner - 6, y + 4, gProgress.fish >= it.amount ? kCocoa : kCocoaSoft);
         } else if (!open) {
-            Text(TextFormat("level %d", it.amount), x0 + inner - 6, y + 4, 10, kCocoaSoft, 2, false);
+            Text(TextFormat(L("level %d"), it.amount), x0 + inner - 6, y + 4, 10, kCocoaSoft, 2, false);
         } else if (it.how != HOW_FREE && !((gProgress.known >> index) & 1)) {
             Card(x0 + inner - 34, y + 2, 30, 13, kCoral, kCoralLine, false);
             Text("new", x0 + inner - 19, y + 3, 10, kCream, 1, false);
@@ -4691,15 +5672,15 @@ static void DrawWardrobe()
     bool buy = false;
     if (locked && sel.how == HOW_BUY) {
         if (gProgress.fish >= sel.amount) {
-            buy = Button(x0, top + ph - 30, 150, 22, TextFormat("Buy for %d fish", sel.amount), 1) || pick == gWardrobeSel;
+            buy = Button(x0, top + ph - 30, 150, 22, TextFormat(L("Buy for %d fish"), sel.amount), 1) || pick == gWardrobeSel;
         } else {
             Text("trying it on", x0, top + ph - 34, 10, kCocoaSoft, 0, false);
-            Text(TextFormat("%d more fish to go", sel.amount - gProgress.fish), x0, top + ph - 21, 10, kCocoa, 0, false);
+            Text(TextFormat(L("%d more fish to go"), sel.amount - gProgress.fish), x0, top + ph - 21, 10, kCocoa, 0, false);
             if (pick == gWardrobeSel) PlaySfx(SFX_MISS, 0.0f, 0.7f);
         }
     } else if (locked) {
         Text("trying it on", x0, top + ph - 34, 10, kCocoaSoft, 0, false);
-        Text(TextFormat("a reward for level %d  (you are %d)", sel.amount, level), x0, top + ph - 21, 10, kCocoa, 0, false);
+        Text(TextFormat(L("a reward for level %d  (you are %d)"), sel.amount, level), x0, top + ph - 21, 10, kCocoa, 0, false);
         if (pick == gWardrobeSel) PlaySfx(SFX_MISS, 0.0f, 0.7f);
     }
     if (buy && Buy(selIndex)) {
@@ -4728,6 +5709,27 @@ static void DrawWardrobe()
 // not owned shows its price, and selecting it puts it in the room to look at.
 static void DrawHome()
 {
+    // What the cat is up to, and the two things to do with it.
+    {
+        const char* name = kCats[gCfg.cat].name;
+        const std::string line = TextFormat(L("%s is %s"), name, RoomCaption());
+        const int w = MeasureText(line.c_str(), 10) + 20;
+        Card(12, 12, w, 18, kPaper, kLine);
+        Text(line.c_str(), 22, 16, 10, kCocoa, 0, false);
+        if (Button(12, 36, 98, 18, TextFormat(L("Treat  %d fish"), kTreatPrice), gProgress.fish >= kTreatPrice ? 0 : 0) || Key(KEY_G)) GiveTreat();
+        if (Button(114, 36, 60, 18, "Pet") || Key(KEY_P)) PetCat();
+        // Clicking the cat itself pets it.
+        const Vector2 at = GetWorldToScreenEx(Vector3{ gRoom.pos.x, gRoom.pos.y + 0.6f, gRoom.pos.z }, gCamera, gVW, gVH);
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState && Vector2Distance(Mouse(), at) < 34.0f) PetCat();
+        if (gRoom.sleep > 0.7f) {   // little z's float up from a sleeping cat
+            const Vector2 head = GetWorldToScreenEx(Vector3{ gRoom.pos.x + 0.3f, gRoom.pos.y + 0.9f, gRoom.pos.z + 0.2f }, gCamera, gVW, gVH);
+            for (int i = 0; i < 3; i++) {
+                const float k = fmodf(gScene.time * 0.5f + i / 3.0f, 1.0f);
+                Text("z", (int)(head.x + 6 + k * 14 + 3 * sinf(k * 6 + i)), (int)(head.y - k * 30), 10, Fade(kInk, (1.0f - k) * gRoom.sleep));
+            }
+        }
+    }
+
     int left, top;
     const int pw = 300, ph = 240;
     Panel(pw, ph, left, top, true);
@@ -4773,10 +5775,10 @@ static void DrawHome()
     const bool locked = !DecorOwned(gHomeTab, gHomeSel);
     bool buy = false;
     if (locked && gProgress.fish >= sel.price) {
-        buy = Button(x0, top + ph - 30, 150, 22, TextFormat("Buy for %d fish", sel.price), 1) || pick == gHomeSel;
+        buy = Button(x0, top + ph - 30, 150, 22, TextFormat(L("Buy for %d fish"), sel.price), 1) || pick == gHomeSel;
     } else if (locked) {
         Text("having a look", x0, top + ph - 34, 10, kCocoaSoft, 0, false);
-        Text(TextFormat("%d more fish to go", sel.price - gProgress.fish), x0, top + ph - 21, 10, kCocoa, 0, false);
+        Text(TextFormat(L("%d more fish to go"), sel.price - gProgress.fish), x0, top + ph - 21, 10, kCocoa, 0, false);
         if (pick == gHomeSel) PlaySfx(SFX_MISS, 0.0f, 0.7f);
     }
     if (buy && BuyDecor(gHomeTab, gHomeSel)) {
@@ -4870,7 +5872,7 @@ static void UpdateCalibration(float dt)
         if (PadLanePressed(a)) CalTap(NowSeconds());
     if (!gRawKeys)
         for (int a = 0; a < 4; a++)
-            if (IsKeyPressed(kKeyA[a]) || IsKeyPressed(kKeyB[a])) CalTap(NowSeconds());
+            if (IsKeyPressed(gCfg.keys[a]) || IsKeyPressed(kKeyB[a])) CalTap(NowSeconds());
     if ((int)gCal.late.size() >= kCalTaps || gMetroCount.load() > kCalSkip + kCalTaps + 6) FinishCalibration();
 }
 
@@ -4886,7 +5888,7 @@ static void DrawCalibration()
 
     if (gCal.phase == 0) {
         Text("You will hear a steady tick.", cx, top + 46, 10, kCocoa, 1, false);
-        Text("Tap D, F, J or K on every tick, by ear,", cx, top + 62, 10, kCocoa, 1, false);
+        Text(TextFormat(L("Tap %s, %s, %s or %s on every tick, by ear,"), ActionKey(0), ActionKey(1), ActionKey(2), ActionKey(3)), cx, top + 62, 10, kCocoa, 1, false);
         Text("the way you would while playing.", cx, top + 75, 10, kCocoa, 1, false);
         Text("Headphones and speakers each need their own setting.", cx, top + 96, 10, kCocoaSoft, 1, false);
         if (Button(cx - 70, top + 122, 140, 24, "Start", 1) || Key(KEY_ENTER) || Key(KEY_SPACE)) StartCalibration();
@@ -4907,8 +5909,8 @@ static void DrawCalibration()
     } else {
         const int ms = (int)lroundf(gCal.median * 1000.0f);
         Text(TextFormat(ms >= 0 ? "Your taps landed %d ms after the tick." : "Your taps landed %d ms before the tick.", std::abs(ms)), cx, top + 46, 10, kCocoa, 1, false);
-        Text(TextFormat("Suggested audio offset:  %+d ms", gCal.suggest), cx, top + 64, 10, kCocoa, 1, false);
-        Text(TextFormat("it is %+d ms now", gCfg.offsetMs), cx, top + 77, 10, kCocoaSoft, 1, false);
+        Text(TextFormat(L("Suggested audio offset:  %+d ms"), gCal.suggest), cx, top + 64, 10, kCocoa, 1, false);
+        Text(TextFormat(L("it is %+d ms now"), gCfg.offsetMs), cx, top + 77, 10, kCocoaSoft, 1, false);
         Text(gCal.spread > 0.035f ? "Your taps were a little uneven; another try may help." : "Nice and steady.", cx, top + 96, 10, kCocoaSoft, 1, false);
         if (Button(cx - 70, top + 118, 140, 24, "Use it", 1) || Key(KEY_ENTER)) {
             gCfg.offsetMs = gCal.suggest;
@@ -4931,11 +5933,11 @@ static void DrawSettings()
     Gear2((float)left + 20, (float)top + 20, kCoral);
     Text("Settings", left + 34, top + 9, 20, kCocoa, 0, false);
 
-    static const char* kTabs[4] = { "Sound", "Game", "Display", "Progress" };
-    for (int i = 0; i < 4; i++)
-        if (Button(left + 12, top + 44 + i * 28, 86, 24, kTabs[i], gSettingsTab == i ? 2 : 0)) gSettingsTab = i;
-    if (Key(KEY_DOWN)) gSettingsTab = std::min(3, gSettingsTab + 1);
-    if (Key(KEY_UP)) gSettingsTab = std::max(0, gSettingsTab - 1);
+    static const char* kTabs[5] = { "Sound", "Game", "Keys", "Display", "Progress" };
+    for (int i = 0; i < 5; i++)
+        if (Button(left + 12, top + 44 + i * 28, 86, 24, kTabs[i], gSettingsTab == i ? 2 : 0)) { gSettingsTab = i; gBinding = -1; }
+    if (gBinding < 0 && Key(KEY_DOWN)) gSettingsTab = std::min(4, gSettingsTab + 1);
+    if (gBinding < 0 && Key(KEY_UP)) gSettingsTab = std::max(0, gSettingsTab - 1);
     DrawRectangle(left + 106, top + 44, 1, ph - 86, Fade(kLine, 0.6f));
 
     const int x0 = left + 118, right = left + pw - 16;
@@ -4967,7 +5969,7 @@ static void DrawSettings()
             Pips(right, y, 10, gCfg.sfx);
             next();
             row("Audio offset", "raise it if things arrive before the beat");
-            stepper(TextFormat("%+d ms", gCfg.offsetMs), delta);
+            stepper(TextFormat(L("%+d ms"), gCfg.offsetMs), delta);
             gCfg.offsetMs = std::clamp(gCfg.offsetMs + delta * 5, -300, 300);
             next();
             row("Calibrate by ear", "tap along to a tick and the game sets it");
@@ -4976,7 +5978,7 @@ static void DrawSettings()
         }
         case 1: {
             row("Walking speed", "faster gives you less warning");
-            stepper(TextFormat("%.1fx", gCfg.speed), delta);
+            stepper(TextFormat(L("%.1fx"), gCfg.speed), delta);
             if (delta) gCfg.speed = std::clamp(std::round((gCfg.speed + delta * 0.1f) * 10.0f) / 10.0f, 0.6f, 2.0f);
             next();
             row("Key hints", "show the key above each thing");
@@ -4988,6 +5990,43 @@ static void DrawSettings()
             break;
         }
         case 2: {
+            // Which keys play, chords, and high contrast.
+            int layout = 3;
+            for (int k = 0; k < 3; k++) if (!memcmp(gCfg.keys, kLayouts[k], sizeof(gCfg.keys))) layout = k;
+            static const char* kLayoutName[4] = { "D F J K", "A S D F", "J K L ;", "Own" };
+            row("Keys", layout == 0 ? "both hands" : layout == 1 ? "left hand only" : layout == 2 ? "right hand only" : "your own choice");
+            int pick = layout;
+            if (Choice(right, y, kLayoutName, 4, pick, 50) && pick < 3) { memcpy(gCfg.keys, kLayouts[pick], sizeof(gCfg.keys)); ApplyKeys(); gBinding = -1; }
+            next();
+            Text(gBinding >= 0 ? TextFormat(L("press a key for %s  (Esc: keep it)"), L(kActionName[gBinding])) : L("click one to change it; the arrow keys always work"), x0, y + 22, 10,
+                 gBinding >= 0 ? kCoralLine : kCocoaSoft, 0, false);
+            const int cell = (right - x0) / 4;
+            for (int a = 0; a < 4; a++) {
+                const int cx0 = x0 + a * cell;
+                // The icons are the same as on the path and in the key legend while playing.
+                ActionIcon(a, cx0 + 10, y + 9);
+                if (Button(cx0 + 22, y, cell - 30, 18, gBinding == a ? "..." : ActionKey(a), gBinding == a ? 2 : 0)) gBinding = gBinding == a ? -1 : a;
+            }
+            if (gBinding >= 0 && gState == gFrameState) {
+                const int key = GetKeyPressed();
+                if (key == KEY_ESCAPE) gBinding = -1;
+                else if (key && FindKey(key)) {
+                    for (int a = 0; a < 4; a++) if (a != gBinding && gCfg.keys[a] == key) gCfg.keys[a] = gCfg.keys[gBinding];   // swap with whoever had it
+                    gCfg.keys[gBinding] = key;
+                    ApplyKeys();
+                    PlaySfx(SFX_HOP + gBinding);
+                    gBinding = -1;
+                } else if (key) PlaySfx(SFX_MISS, 0.0f, 0.5f);
+            }
+            next();
+            row("Two at once", "Zoomies sometimes asks for two keys together");
+            if (Switch(right, y + 1, gCfg.chords)) gCfg.chords = !gCfg.chords;
+            next();
+            row("High contrast", "the world steps back; everything to answer stands out");
+            if (Switch(right, y + 1, gCfg.contrast)) gCfg.contrast = !gCfg.contrast;
+            break;
+        }
+        case 3: {
             const bool full = !gSim && IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
             row("Fullscreen", "F11 does this too");
             if (Switch(right, y + 1, full) && !gSim) ToggleBorderlessWindowed();
@@ -4995,9 +6034,15 @@ static void DrawSettings()
             static const char* kRates[3] = { "60", "120", "Max" };
             row("Frame rate", "60 is the lightest on your computer");
             Choice(right, y, kRates, 3, gCfg.fps, 40);
+            next();
+            if (kSpanishName) {
+                const char* kLang[2] = { "English", kSpanishName };
+                row("Language", "for everything on screen");
+                Choice(right, y, kLang, 2, gCfg.lang, 60);
+            }
             break;
         }
-        case 3: {
+        case 4: {
             auto line = [&](const char* name, const char* value) {
                 Text(name, x0, y, 10, kCocoa, 0, false);
                 Text(value, right, y, 10, kCocoa, 2, false);
@@ -5005,14 +6050,14 @@ static void DrawSettings()
             };
             int into, span;
             const int level = LevelOf(gProgress.xp, &into, &span);
-            line("Level", TextFormat("%d  (%d of %d xp)", level, into, span));
-            line("Fish", TextFormat("%d", gProgress.fish));
-            line("Songs finished", TextFormat("%d", gProgress.songs));
-            line("Purrfect hits", TextFormat("%d", gProgress.perfects));
-            line("Best streak", TextFormat("%d", gProgress.bestStreak));
-            line("Time walked", TextFormat("%d min", (int)gProgress.minutes));
+            line("Level", TextFormat(L("%d  (%d of %d xp)"), level, into, span));
+            line("Fish", TextFormat(L("%d"), gProgress.fish));
+            line("Songs finished", TextFormat(L("%d"), gProgress.songs));
+            line("Purrfect hits", TextFormat(L("%d"), gProgress.perfects));
+            line("Best streak", TextFormat(L("%d"), gProgress.bestStreak));
+            line("Time walked", TextFormat(L("%d min"), (int)gProgress.minutes));
             line("Best rank", gProgress.bestRank <= 4 ? kRankLetter[gProgress.bestRank] : "-");
-            line("Unlocked", TextFormat("%d of %d", UnlockedCount(), kItemCount));
+            line("Unlocked", TextFormat(L("%d of %d"), UnlockedCount(), kItemCount));
             y += 8;
             const bool armed = gScene.time < gResetArmedUntil;
             if (Button(x0, y, 170, 20, armed ? "Click again to erase it all" : "Reset progress", armed ? 2 : 0)) {
@@ -5031,10 +6076,125 @@ static void DrawSettings()
         }
     }
 
-    if (Button(right - 90, top + ph - 32, 90, 22, "Done", 1) || Key(KEY_ESCAPE)) {
+    if (Button(right - 90, top + ph - 32, 90, 22, "Done", 1) || (gBinding < 0 && Key(KEY_ESCAPE))) {
         SaveSettings();
+        gBinding = -1;
         gState = gSettingsFrom;
     }
+}
+
+// The postcards are pictures of the real places, rendered once when the album
+// opens: for each place the camera is put where the menu's slow walk would be
+// in that place, by day and by night.
+static RenderTexture2D gCardTex[kPlaces][2];
+static const int kCardW = 216, kCardH = 130;
+
+static void BakePostcards()
+{
+    gBakeCards = false;
+    const Scene keepScene = gScene;
+    const Camera3D keepCamera = gCamera;
+    const CameraRig keepRig = gRig;
+    const int keepW = gVW, keepH = gVH;
+    const float keepJoy = gJoy, keepPreview = gPreview, keepEdge = gEdgePower, keepKick = gJoyKick;
+    gRig = CameraRig();
+    gJoy = 0.25f; gPreview = 0.0f; gEdgePower = 0.0f; gJoyKick = 0.0f;
+    gVW = kCardW; gVH = kCardH;
+    for (int place = 0; place < kPlaces; place++) {
+        // The menu's walk changes place every 60 units, stepping two places and one variation at a time.
+        int stop = 0;
+        while (((stop * 2) % BIOME_COUNT) != place / 3 || stop % 3 != place % 3) stop++;
+        for (int night = 0; night < 2; night++) {
+            if (!IsRenderTextureValid(gCardTex[place][night])) gCardTex[place][night] = LoadRenderTexture(kCardW, kCardH);
+            gScene.worldX = stop * 60.0f + 24.0f;
+            gScene.camY = PathHeight(gScene.worldX);
+            gScene.day = night ? 0.93f : 0.3f;
+            gScene.beat = 0.0f;
+            BeginTextureMode(gCardTex[place][night]);
+            RenderWorld(0.0);
+            EndTextureMode();
+        }
+    }
+    gScene = keepScene; gCamera = keepCamera; gRig = keepRig;
+    gVW = keepW; gVH = keepH;
+    gJoy = keepJoy; gPreview = keepPreview; gEdgePower = keepEdge; gJoyKick = keepKick;
+}
+
+static void DrawPostcard(int place, int night, int x, int y, int w, int h)
+{
+    const RenderTexture2D& rt = gCardTex[place][night];
+    if (!IsRenderTextureValid(rt)) return;
+    DrawTexturePro(rt.texture, Rectangle{ 0, 0, (float)kCardW, -(float)kCardH }, Rectangle{ (float)x, (float)y, (float)w, (float)h }, Vector2{ 0, 0 }, 0.0f, WHITE);
+}
+
+// A little stamp: a moon for night, a star for no misses, a paw for having been there.
+static void Stamp2(int kind, int x, int y, bool on)
+{
+    const Color fill = on ? (kind == 1 ? Color{ 110, 120, 190, 255 } : kind == 2 ? Color{ 236, 170, 40, 255 } : kCoral) : kPaperDeep;
+    Card(x, y, 16, 16, fill, on ? kCocoa : kLine, false);
+    const Color mark = on ? kCream : kLine;
+    if (kind == 0) Paw2((float)x + 8, (float)y + 9, 3.5f, mark);
+    else if (kind == 1) { Poly2((float)x + 8, (float)y + 8, 4.5f, 4.5f, 10, 0, mark); Poly2((float)x + 10, (float)y + 6.5f, 4.0f, 4.0f, 10, 0, fill); }
+    else for (int i = 0; i < 5; i++) {
+        const float a = -kPi / 2 + i * 2 * kPi / 5, b = a + kPi / 5 * 2;
+        DrawTriangle(Vector2{ x + 8 + cosf(a) * 5.5f, y + 8 + sinf(a) * 5.5f }, Vector2{ (float)x + 8, (float)y + 8 }, Vector2{ x + 8 + cosf(b - kPi / 5) * 2.2f, y + 8 + sinf(b - kPi / 5) * 2.2f }, mark);
+        DrawTriangle(Vector2{ x + 8 + cosf(a) * 5.5f, y + 8 + sinf(a) * 5.5f }, Vector2{ x + 8 + cosf(a - kPi / 5) * 2.2f, y + 8 + sinf(a - kPi / 5) * 2.2f }, Vector2{ (float)x + 8, (float)y + 8 }, mark);
+    }
+}
+
+static void DrawAlbum()
+{
+    DrawRectangle(0, 0, gVW, gVH, Color{ 40, 28, 48, 150 });
+    const int cellW = 72, cellH = 44, gap = 6, cols = 5;
+    const int gridW = cols * cellW + (cols - 1) * gap, previewW = kCardW, total = gridW + 16 + previewW;
+    const int x0 = (gVW - total) / 2, y0 = 54, px = x0 + gridW + 16;
+    Paw2((float)x0 + 7, (float)y0 - 30, 6, kCoral);
+    Text("Postcards", x0 + 20, y0 - 40, 20, kInk, 0);
+    Text(TextFormat(L("%d of %d places  -  %d of %d stamps"), CardCount(), kPlaces, StampCount(), kPlaces * 3), x0 + total, y0 - 34, 10, kInk, 2);
+
+    // One column per place, its three variations down it.
+    if (Key(KEY_RIGHT) && gAlbumSel + 3 < kPlaces) gAlbumSel += 3;
+    if (Key(KEY_LEFT) && gAlbumSel >= 3) gAlbumSel -= 3;
+    if (Key(KEY_DOWN) && gAlbumSel % 3 < 2) gAlbumSel++;
+    if (Key(KEY_UP) && gAlbumSel % 3 > 0) gAlbumSel--;
+    for (int i = 0; i < kPlaces; i++) {
+        const int x = x0 + (i / 3) * (cellW + gap), y = y0 + (i % 3) * (cellH + gap + 10);
+        const bool have = HasStamp(i, 0), chosen = i == gAlbumSel;
+        const Rectangle r = { (float)x, (float)y, (float)cellW, (float)cellH };
+        const bool hot = CheckCollisionPointRec(Mouse(), r);
+        Card(x - 2, y - 2 - (hot ? 1 : 0), cellW + 4, cellH + 4, kCream, chosen ? kCocoa : kLine);
+        if (have) DrawPostcard(i, 0, x, y - (hot ? 1 : 0), cellW, cellH);
+        else { DrawRectangle(x, y - (hot ? 1 : 0), cellW, cellH, kPaperDeep); Text("?", x + cellW / 2, y + cellH / 2 - 10 - (hot ? 1 : 0), 20, kLine, 1, false); }
+        for (int k = 1; k < 3; k++)
+            if (have && HasStamp(i, k)) Poly2((float)(x + cellW - 6 - (2 - k) * 8), (float)(y + cellH - 5), 3.0f, 3.0f, 8, 0, k == 1 ? Color{ 150, 160, 230, 255 } : Color{ 255, 206, 80, 255 });
+        if (hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState) { gAlbumSel = i; PlaySfx(SFX_CLICK, (float)(i % 8)); }
+    }
+
+    // The chosen card, large, turning to its night side every few seconds once it has the night stamp.
+    const int sel = gAlbumSel, biome = sel / 3, variant = sel % 3;
+    const bool have = HasStamp(sel, 0);
+    const int night = have && HasStamp(sel, 1) && fmodf(gScene.time, 6.0f) > 3.0f ? 1 : 0;
+    Card(px - 4, y0 - 4, previewW + 8, kCardH + 8, kCream, kLine);
+    if (have) DrawPostcard(sel, night, px, y0, previewW, kCardH);
+    else {
+        DrawRectangle(px, y0, previewW, kCardH, kPaperDeep);
+        Text("not visited yet", px + previewW / 2, y0 + kCardH / 2 - 5, 10, kCocoaSoft, 1, false);
+    }
+    std::string title = L(kVariantName[biome][variant]);
+    title[0] = (char)toupper((unsigned char)title[0]);   // place names are written in lower case, to sit inside sentences
+    Card(px - 4, y0 + kCardH + 10, previewW + 8, 110, kPaper, kLine);
+    Text(title.c_str(), px + 4, y0 + kCardH + 16, 20, kCocoa, 0, false);
+    Text(L(kBiomeName[biome]), px + 4, y0 + kCardH + 38, 10, kCocoaSoft, 0, false);
+    static const char* kStamp[3] = { "been there", "by night", "no misses" };
+    static const char* kHint[3] = { "walk through it", "be there as night falls", "a walk through it with no misses" };
+    for (int k = 0; k < 3; k++) {
+        const int y = y0 + kCardH + 54 + k * 20;
+        Stamp2(k, px + 2, y, HasStamp(sel, k));
+        Text(HasStamp(sel, k) ? kStamp[k] : kHint[k], px + 24, y + 3, 10, HasStamp(sel, k) ? kCocoa : kCocoaSoft, 0, false);
+    }
+    Text("every walk passes through several places", x0 + gridW / 2, y0 + 3 * (cellH + gap + 10) + 2, 10, kInk, 1);
+
+    if (Button(x0 + gridW / 2 - 50, gVH - 34, 100, 22, "Back", 1) || Key(KEY_ESCAPE)) gState = ST_MENU;
 }
 
 static void DrawFrame(double t)
@@ -5057,13 +6217,14 @@ static void DrawFrame(double t)
             break;
         case ST_COUNTDOWN:
             DrawHud(t);
-            Text(TextFormat("%d", (int)std::ceil(gCountdown)), gVW / 2, gVH / 2 - 60, 50, kInk);
+            Text(TextFormat(L("%d"), (int)std::ceil(gCountdown)), gVW / 2, gVH / 2 - 60, 50, kInk);
             break;
         case ST_RESULTS:  DrawResults(); break;
         case ST_WARDROBE: DrawWardrobe(); break;
         case ST_SETTINGS: DrawSettings(); break;
         case ST_CALIBRATE: DrawCalibration(); break;
         case ST_HOME: DrawHome(); break;
+        case ST_ALBUM: DrawAlbum(); break;
         default: break;
     }
 }
@@ -5080,8 +6241,11 @@ static std::atomic<bool> gRobotStop{ false };
 static std::atomic<int>  gRobotSent{ 0 }, gRobotBlocked{ 0 };
 static std::atomic<int>  gRobotPauseSeen{ 0 };   // 1 if the game was paused when checked, -1 if it was not
 static std::atomic<bool> gRobotFinished{ false };
+static bool gRobotPractice = false;   // --practice: after the walk, practise a part twice
+static struct { int page = -1, part = -1, speed = -1, walkCount[4] = {}; bool started = false, paused = false, back = false, restored = false; } gPracticeCheck;
 // What the robot saw when it went shopping after the song.
-static struct { bool inWardrobe = false, backInMenu = false; int fishBefore = 0, fishAfter = 0, triedOn = -1, hat = -1; unsigned ownedBefore = 0, ownedAfter = 0;
+static struct { bool ate = false, petted = false; int treatFishBefore = 0, treatFishAfter = 0; float atBowl = -1.0f;
+                bool inWardrobe = false, backInMenu = false; int fishBefore = 0, fishAfter = 0, triedOn = -1, hat = -1; unsigned ownedBefore = 0, ownedAfter = 0;
                 bool inHome = false; int homeFishBefore = 0, homeFishAfter = 0, homeLooked = -1, homeRug = -1; unsigned homeOwned = 0; } gShop;
 
 // Taps along to the calibration's ticks a known amount late, and checks the game measures that amount.
@@ -5140,15 +6304,26 @@ static void RobotThread(void* window)
     size_t next = 0;
     bool pauseDone = false;
     double release[4] = { 0, 0, 0, 0 };
-    while (!gRobotStop && gState != ST_RESULTS) {
+    auto playAlong = [&](auto finished) {
+    while (!gRobotStop && !finished()) {
+        if (gState == ST_PAUSED) {   // something else took the window and the game paused itself: take it back and carry on
+            PlatformSleep(0.5);
+            if (gState == ST_PAUSED && !gRobotStop) {
+                const bool front = PlatformFocusWindow(window);
+                tap(0x0D);
+                if (gLog) fprintf(gLog, "focus: the game had paused itself; window in front again: %s; resumed with Enter\n", front ? "yes" : "NO");
+                PlatformSleep(0.5);
+            }
+            continue;
+        }
         if (gState != ST_PLAYING) { PlatformSleep(0.01); continue; }
         const int back = gRobotBackTo.exchange(-1);
         if (back >= 0) { next = (size_t)back; PlatformSleep(0.05); continue; }   // the lesson rewound
-        const double now = NowSeconds(), song = now - gClockBase - gLatency;
+        const double now = NowSeconds(), song = SongTimeAt(now), rate = PlayRate();
         for (int lane = 0; lane < 4; lane++)
             if (release[lane] > 0.0 && now >= release[lane]) { PlatformSendLaneKey(window, lane, false); release[lane] = 0.0; }
 
-        if (!pauseDone && song > 12.0) {   // pause, check, resume
+        if (!pauseDone && song > 12.0 && !gPractice) {   // pause, check, resume
             pauseDone = true;
             tap(0x1B);
             PlatformSleep(1.0);
@@ -5163,18 +6338,42 @@ static void RobotThread(void* window)
             continue;
         }
         const double due = gChart->time[next] + plan;
-        if (song < due - 0.003) { PlatformSleep(std::min(0.004, due - song - 0.002)); continue; }
-        while (NowSeconds() - gClockBase - gLatency < due) {}   // the last couple of milliseconds
+        if (song < due - 0.003) { PlatformSleep(std::min(0.004, (due - song) / rate - 0.002)); continue; }
+        while (SongTimeAt(NowSeconds()) < due) {}   // the last couple of milliseconds
         const int lane = gNoteAction[next];
-        gRobotDid[next] = (float)(NowSeconds() - gClockBase - gLatency - gChart->time[next]);
+        gRobotDid[next] = (float)(SongTimeAt(NowSeconds()) - gChart->time[next]);
         if (PlatformSendLaneKey(window, lane, true)) gRobotSent++; else gRobotBlocked++;
         const float hold = HoldOf((int)next);
         static int longNotes = 0;
         release[lane] = NowSeconds() + 0.035;
-        if (hold > 0.0f) release[lane] += (longNotes++ & 1) ? hold * 0.4 : hold + 0.1;
+        if (hold > 0.0f) release[lane] += ((longNotes++ & 1) ? hold * 0.4 : hold + 0.1) / rate;
         next++;
     }
     for (int lane = 0; lane < 4; lane++) PlatformSendLaneKey(window, lane, false);
+    };
+    playAlong([] { return gState == ST_RESULTS; });
+
+    if (gRobotPractice) {
+        // Open the timing page, take the part it offers (the worst), three-quarter speed, practise it twice, then back.
+        for (int i = 0; i < 30 && !gRobotStop; i++) PlatformSleep(0.1);
+        tap('T'); PlatformSleep(0.6);
+        gPracticeCheck.page = gResultsPage;
+        gPracticeCheck.part = gPracticePart;
+        memcpy(gPracticeCheck.walkCount, gCount, sizeof(gCount));
+        tap(0x28); PlatformSleep(0.4);   // Down: 75%
+        gPracticeCheck.speed = gPracticeSpeed;
+        tap(0x0D); PlatformSleep(0.3);   // Enter: practise
+        gPracticeCheck.started = gPractice && gState == ST_PLAYING;
+        playAlong([] { return gPracticeRuns >= 2 || gState == ST_RESULTS; });
+        PlatformSleep(0.5);
+        tap(0x1B); PlatformSleep(0.6);   // Esc: pause
+        gPracticeCheck.paused = gState == ST_PAUSED;
+        tap('Q'); PlatformSleep(0.6);    // Q: back to the results
+        gPracticeCheck.back = gState == ST_RESULTS && gResultsPage == 1 && !gPractice;
+        gPracticeCheck.restored = memcmp(gPracticeCheck.walkCount, gCount, sizeof(gCount)) == 0;
+        gRobotFinished = true;
+        return;
+    }
 
     // Then go shopping: back to the menu, into the wardrobe, down to the first hat for sale, buy it, leave.
     for (int i = 0; i < 30 && !gRobotStop; i++) PlatformSleep(0.1);   // let the results count up
@@ -5205,6 +6404,14 @@ static void RobotThread(void* window)
         gShop.homeFishAfter = gProgress.fish;
         gShop.homeRug = gProgress.home[HOME_RUG];
         gShop.homeOwned = gProgress.homeOwned;
+        gShop.treatFishBefore = gProgress.fish;
+        tap('G'); PlatformSleep(0.3);
+        gShop.treatFishAfter = gProgress.fish;
+        for (int i = 0; i < 60 && !(gRoom.doing == DO_EAT && gRoom.arrived); i++) PlatformSleep(0.1);
+        gShop.ate = gRoom.doing == DO_EAT && gRoom.arrived;
+        gShop.atBowl = Vector3Distance(gRoom.pos, Vector3{ kBowlAt.x + 0.62f, 0.0f, kBowlAt.z - 0.05f });
+        tap('P'); PlatformSleep(0.4);
+        gShop.petted = gRoom.doing == DO_PET;
         tap(0x1B); PlatformSleep(0.5);
     }
     gRobotFinished = true;
@@ -5216,6 +6423,55 @@ static void RobotThread(void* window)
 
 // Analyzes the demo track, whose notes sit on a known grid, and reports how
 // far detected onsets land from it. Used to calibrate the analysis.
+static bool gVerbose = false;   // --verbose: the self-test and --analyze print every beat and bar
+
+// Decodes a file and prints what the analysis found, for checking the beat
+// grid and the charts on music other than the demo track.
+static int AnalyzeFile(const char* path)
+{
+    Wave wave;
+    std::string error;
+    if (!DecodeAudio(path, wave, error)) { printf("%s: %s\n", path, error.c_str()); return 1; }
+    SongAnalysis song;
+    const double start = NowSeconds();
+    const bool ok = AnalyzeSong((const int16_t*)wave.data, wave.frameCount, 2, (int)wave.sampleRate, song);
+    const double took = NowSeconds() - start;
+    UnloadWave(wave);
+    if (!ok) { printf("too short\n"); return 1; }
+    int repeats = 0;
+    for (int r : song.barRepeats) repeats += r >= 0;
+    printf("%s: %.1f s, analyzed in %.0f ms\n", GetFileName(path), song.duration, took * 1000.0);
+    printf("tempo %.2f bpm, confidence %.2f, %d beats, %d bars (first at %.3f s), %d repeat an earlier bar\n",
+           song.bpm, song.beatConfidence, (int)song.beats.size(), (int)song.bars.size(), song.bars.empty() ? 0.0 : song.bars[0], repeats);
+    for (int d = 0; d < DIFF_COUNT; d++) {
+        const Chart& c = song.charts[d];
+        int lanes[4] = {}, holds = 0, onBeat = 0;
+        for (size_t i = 0; i < c.time.size(); i++) {
+            lanes[c.lane[i]]++;
+            holds += c.hold[i] > 0.0f;
+            if (!song.beats.empty()) {
+                const auto it = std::lower_bound(song.beats.begin(), song.beats.end(), c.time[i]);
+                double nearest = 1e9;
+                if (it != song.beats.end()) nearest = *it - c.time[i];
+                if (it != song.beats.begin()) nearest = std::min(nearest, c.time[i] - *(it - 1));
+                onBeat += nearest < 0.03;
+            }
+        }
+        printf("%-8s %4d notes (%.2f/s), %d long, lanes %d/%d/%d/%d, %d%% on a beat\n", kDiffName[d], (int)c.time.size(),
+               c.time.size() / song.duration, holds, lanes[0], lanes[1], lanes[2], lanes[3], (int)(100.0 * onBeat / std::max<size_t>(1, c.time.size())));
+    }
+    if (gVerbose) {
+        for (size_t i = 0; i < song.bars.size(); i++) {
+            int notes = 0;
+            const Chart& c = song.charts[DIFF_NORMAL];
+            const double end = i + 1 < song.bars.size() ? song.bars[i + 1] : song.duration;
+            for (double t : c.time) notes += t >= song.bars[i] && t < end;
+            printf("  bar %3d %7.3f energy %.2f repeats %3d notes %d\n", (int)i, song.bars[i], song.barEnergy[i], song.barRepeats[i], notes);
+        }
+    }
+    return 0;
+}
+
 static int SelfTest()
 {
     std::vector<int16_t> pcm;
@@ -5227,7 +6483,7 @@ static int SelfTest()
     const double elapsed = NowSeconds() - start;
     printf("demo track: %.1f s, analyzed in %.0f ms\n", song.duration, elapsed * 1000.0);
 
-    static const char* kSfxName[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click" };
+    static const char* kSfxName[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr" };
     std::vector<float> sfx[SFX_COUNT];
     BuildSfx(sfx);
     for (int i = 0; i < SFX_COUNT; i++) {
@@ -5236,6 +6492,25 @@ static int SelfTest()
         printf("sfx %-9s %4.0f ms  peak %.2f  rms %.3f\n", kSfxName[i], sfx[i].size() * 1000.0 / kSfxRate, peak, std::sqrt(energy / sfx[i].size()));
     }
     const double grid = DemoSixteenthSeconds();
+    {
+        // The demo is 124 beats a minute with bars of sixteen sixteenths starting at zero.
+        double worst = 0.0, sumAbs = 0.0;
+        for (double b : song.beats) {
+            const double e = b - std::round(b / (grid * 4)) * grid * 4;
+            sumAbs += std::fabs(e); worst = std::max(worst, std::fabs(e));
+        }
+        int barsOk = 0, repeats = 0;
+        for (double b : song.bars) barsOk += std::fabs(b - std::round(b / (grid * 16)) * grid * 16) < 0.03;
+        for (int r : song.barRepeats) repeats += r >= 0;
+        printf("beats: %.2f bpm (true 124.00), confidence %.2f, %d beats, error mean abs %.1f ms, worst %.1f ms\n",
+               song.bpm, song.beatConfidence, (int)song.beats.size(), sumAbs / std::max<size_t>(1, song.beats.size()) * 1000.0, worst * 1000.0);
+        printf("bars:  %d found, %d start on a true bar line, %d repeat an earlier bar\n", (int)song.bars.size(), barsOk, repeats);
+        if (gVerbose) {
+            for (size_t i = 0; i < song.beats.size(); i++) printf("  beat %3d %7.3f  err %+6.1f ms\n", (int)i, song.beats[i], (song.beats[i] - std::round(song.beats[i] / (grid * 4)) * grid * 4) * 1000.0);
+            for (size_t i = 0; i < song.bars.size(); i++) printf("  bar %2d %7.3f energy %.2f repeats %d\n", (int)i, song.bars[i], song.barEnergy[i], song.barRepeats[i]);
+        }
+        if (std::fabs(song.bpm - 124.0) > 1.0 || barsOk != (int)song.bars.size()) { printf("beat grid FAILED\n"); return 1; }
+    }
     for (int d = 0; d < DIFF_COUNT; d++) {
         const Chart& c = song.charts[d];
         double sum = 0.0, sumAbs = 0.0, worst = 0.0;
@@ -5265,27 +6540,52 @@ static int SelfTest()
 
 int main(int argc, char** argv)
 {
-    // <audio file>                    start with that song loaded
-    // --selftest                      analysis and sound check, no window
+    // Work with the command line as UTF-8 from here on.
+    std::vector<std::string> args = PlatformArgs(argc, argv);
+    std::vector<char*> argvUtf8;
+    for (std::string& a : args) argvUtf8.push_back(&a[0]);
+    argvUtf8.push_back(nullptr);
+    argv = argvUtf8.data();
+
+    // <audio file> [more files]       start with that song loaded; several make a long walk
+    // --selftest [--verbose]          analysis and sound check, no window
+    // --analyze <file> [--verbose]    prints the tempo, bars and charts found in a song
+    // --list-folder <folder>          lists the songs "Add a folder" would find there
     // --sfx-demo <wav>                writes a short audition of the sound effects
     // --shot <png> [--view menu|ready|play|pause|results|wardrobe|settings] [--at <seconds>] [--size WxH]
     //              [--diff 0..2] [--scenery 0..5] [--variant 0..2] [--cat 0..6] [--hat n] [--neck n] [--back n]
     //              [--tab 0..3] [--closeup] [--unlock-all] [--count] [--seq n] [--seq-step frames]
-    //              [--fish n] [--xp n] [--sel n]
-    // --robot <log>                   end-to-end test: plays the demo with real key presses, silently, and logs what it measured
+    //              [--fish n] [--xp n] [--sel n] [--human]
+    //              views also: wardrobe, settings, calibrate, tutorial, home, timing, practice
+    // --robot <log> [--practice] [--layout 0..2] [--no-chords] [song files]
+    //                                 end-to-end test: plays the demo (or the songs) with real key presses, silently, and logs what it measured;
+    //                                 --practice then practises the worst part twice at 75% speed
     // --sfx-dump <folder>             writes every sound effect as its own WAV
     //                                 renders offscreen with a simulated clock and saves one frame
     const char* shotPath = nullptr;
     std::string songPath;
+    std::vector<std::string> songPaths;   // more than one: a long walk
     std::string shotView = "play";
     double shotAt = 12.0;
     int winW = 1280, winH = 720, shotDiff = -1, shotScenery = -1, shotCat = -1, seqLeft = 0, seqStep = 2, seqIndex = 0;
     int shotFish = -1, shotXp = -1;
     bool robotCalibrate = false, robotLesson = false, shotToday = false;
-    int shotHomeTab = HOME_RUG, shotHomeSel = -1;
+    int shotHomeTab = HOME_RUG, shotHomeSel = -1, shotDoing = -1, shotQueue = 0, layoutArg = -1;
+    bool noChords = false;
     const char* robotLog = nullptr;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--selftest")) return SelfTest();
+        if (!strcmp(argv[i], "--selftest")) { for (int j = i + 1; j < argc; j++) if (!strcmp(argv[j], "--verbose")) gVerbose = true; return SelfTest(); }
+        if (!strcmp(argv[i], "--analyze") && i + 1 < argc) {
+            for (int j = i + 2; j < argc; j++) if (!strcmp(argv[j], "--verbose")) gVerbose = true;
+            SetTraceLogLevel(LOG_WARNING);
+            return AnalyzeFile(argv[i + 1]);
+        }
+        if (!strcmp(argv[i], "--list-folder") && i + 1 < argc) {   // what "Add a folder" would put on the shelf
+            const std::vector<std::string> found = PlatformListAudio(argv[i + 1], kLibraryMax);
+            printf("%d audio files in %s and the folders inside it:\n", (int)found.size(), argv[i + 1]);
+            for (const std::string& f : found) printf("  %s  (shown as \"%s\")\n", f.c_str(), GetFileNameWithoutExt(f.c_str()));
+            return 0;
+        }
         if (!strcmp(argv[i], "--sfx-demo") && i + 1 < argc) return WriteSfxDemo(argv[i + 1]) ? 0 : 1;
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) shotPath = argv[++i];
         else if (!strcmp(argv[i], "--view") && i + 1 < argc) shotView = argv[++i];
@@ -5297,7 +6597,7 @@ int main(int argc, char** argv)
         else if (!strcmp(argv[i], "--hat") && i + 1 < argc) gCfg.hat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--neck") && i + 1 < argc) gCfg.neck = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--back") && i + 1 < argc) gCfg.back = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--tab") && i + 1 < argc) gWardrobeTab = gSettingsTab = std::clamp(atoi(argv[++i]), 0, 3);
+        else if (!strcmp(argv[i], "--tab") && i + 1 < argc) { gSettingsTab = std::clamp(atoi(argv[++i]), 0, 4); gWardrobeTab = std::min(gSettingsTab, 3); }
         else if (!strcmp(argv[i], "--unlock-all")) gUnlockAll = true;
         else if (!strcmp(argv[i], "--fish") && i + 1 < argc) shotFish = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--xp") && i + 1 < argc) shotXp = atoi(argv[++i]);
@@ -5314,12 +6614,21 @@ int main(int argc, char** argv)
         else if (!strcmp(argv[i], "--robot") && i + 1 < argc) robotLog = argv[++i];
         else if (!strcmp(argv[i], "--calibrate")) robotCalibrate = true;
         else if (!strcmp(argv[i], "--lesson")) robotLesson = true;
+        else if (!strcmp(argv[i], "--practice")) gRobotPractice = true;
         else if (!strcmp(argv[i], "--seq") && i + 1 < argc) seqLeft = std::max(0, atoi(argv[++i]) - 1);
         else if (!strcmp(argv[i], "--seq-step") && i + 1 < argc) seqStep = std::max(1, atoi(argv[++i]));
         else if (!strcmp(argv[i], "--sfx-dump") && i + 1 < argc) return WriteSfxFiles(argv[i + 1]) ? 0 : 1;
         else if (!strcmp(argv[i], "--closeup")) gCloseup = true;
+        else if (!strcmp(argv[i], "--human")) gSimHuman = true;
+        else if (!strcmp(argv[i], "--lang") && i + 1 < argc) gCfg.lang = std::clamp(atoi(argv[++i]), 0, 1);
+        else if (!strcmp(argv[i], "--contrast")) gCfg.contrast = true;
+        else if (!strcmp(argv[i], "--layout") && i + 1 < argc) layoutArg = std::clamp(atoi(argv[++i]), 0, 2);
+        else if (!strcmp(argv[i], "--no-chords")) noChords = true;
+        else if (!strcmp(argv[i], "--queue") && i + 1 < argc) shotQueue = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--cards") && i + 1 < argc) gProgress.cards = strtoull(argv[++i], nullptr, 0);
+        else if (!strcmp(argv[i], "--doing") && i + 1 < argc) shotDoing = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &winW, &winH);
-        else if (argv[i][0] != '-') songPath = argv[i];
+        else if (argv[i][0] != '-') { songPath = argv[i]; songPaths.push_back(argv[i]); }
     }
     gSim = shotPath != nullptr;
 
@@ -5339,7 +6648,11 @@ int main(int argc, char** argv)
         PlayAudioStream(gPlayer.stream);
         gPlayer.hasStream = true;
         LoadSettings();
+        if (robotLog && layoutArg >= 0) memcpy(gCfg.keys, kLayouts[layoutArg], sizeof(gCfg.keys));   // tests only; never saved
+        if (robotLog && noChords) gCfg.chords = false;
+        ApplyKeys();
         LoadLibrary();
+        LoadFolder();
         LoadProgress();
         if (robotLog) {
             gLog = fopen(robotLog, "w");
@@ -5373,6 +6686,7 @@ int main(int argc, char** argv)
             e.best[1] = kSampleBest[i];
             gLibrary.push_back(e);
         }
+        for (int k = 0; k < shotQueue && k < 6; k++) gQueue.push_back(kSample[(k * 2 + 1) % 6]);
         SongEntry demo;
         demo.path = kDemoKey;
         demo.name = "Demo track";
@@ -5404,16 +6718,28 @@ int main(int argc, char** argv)
         gCfg.watch = true;
         if (shotView == "wardrobe") gState = ST_WARDROBE;
         else if (shotView == "settings") gState = ST_SETTINGS;
-        else if (shotView == "home") { gState = ST_HOME; gHomeTab = std::min(HOME_SLOTS - 1, shotHomeTab); gHomeSel = shotHomeSel; }
+        else if (shotView == "album") { gState = ST_ALBUM; gBakeCards = true; gAlbumSel = std::clamp(shotHomeSel, 0, kPlaces - 1); }
+        else if (shotView == "home") {
+            gState = ST_HOME; gHomeTab = std::min(HOME_SLOTS - 1, shotHomeTab); gHomeSel = shotHomeSel;
+            if (shotDoing >= 0) {   // the cat already settled into something (0 sit, 2 nap, 3 play, 4 window, 5 plant, 6 lamp, 7 eat, 8 purr)
+                if (shotDoing == DO_PET) PetCat(); else RoomDo(shotDoing, 999.0f);
+                gRoom.length = 999.0f;
+                if (shotDoing != DO_PET) { gRoom.pos = gRoom.goal; gRoom.yaw = gRoom.goalYaw; gRoom.arrived = true; gRoom.useVia = false; gRoom.since = 0.0f; }
+                gRoom.sit = shotDoing == DO_SIT || shotDoing == DO_WINDOW || shotDoing == DO_LAMP || shotDoing == DO_PET || shotDoing == DO_SNIFF ? 1.0f : 0.0f;
+                gRoom.sleep = shotDoing == DO_NAP ? 1.0f : 0.0f;
+                gRoom.eat = shotDoing == DO_EAT ? 1.0f : 0.0f;
+            }
+        }
         else if (shotView == "calibrate") {   // --tab picks the phase
             gState = ST_CALIBRATE;
-            gCal.phase = std::min(2, gSettingsTab);
+            gCal.phase = std::min(2, gWardrobeTab);
             if (gCal.phase == 1) { gCal.late.assign(7, 0.05f); gMetroCount.store(9); }
             if (gCal.phase == 2) { gCal.enough = true; gCal.median = 0.062f; gCal.spread = 0.012f; gCal.suggest = 60; }
         }
         else if (shotView != "menu") {
             gWantTutorial = shotView == "tutorial";
-            BeginLoad(songPath, songPath.empty());
+            if (songPaths.size() > 1) { gQueue = songPaths; BeginLoadWalk(); }
+            else BeginLoad(songPath, songPath.empty());
             FinishLoad();
             if (gState != ST_READY && gState != ST_PLAYING) printf("load failed: %s\n", gError.c_str());
             else if (gState == ST_READY && shotView != "ready") StartGame();
@@ -5422,7 +6748,11 @@ int main(int argc, char** argv)
         if (gLog) fprintf(gLog, "window in front: %s\n", PlatformFocusWindow(GetWindowHandle()) ? "yes" : "NO");
         if (robotCalibrate) gState = ST_CALIBRATE;
         else if (songPath.empty()) { gWantTutorial = robotLesson; BeginLoad("", true); }
+        else if (songPaths.size() > 1) { gQueue = songPaths; BeginLoadWalk(); }
         else BeginLoad(songPath, false);
+    } else if (songPaths.size() > 1) {
+        gQueue = songPaths;
+        BeginLoadWalk();
     } else if (!songPath.empty()) {
         BeginLoad(songPath, false);
     }
@@ -5463,8 +6793,17 @@ int main(int argc, char** argv)
             if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
             if (IsFileDropped()) {
                 FilePathList files = LoadDroppedFiles();
-                if (files.count > 0 && (gState == ST_MENU || gState == ST_READY || gState == ST_RESULTS))
-                    BeginLoad(files.paths[0], false);
+                if (files.count > 0 && (gState == ST_MENU || gState == ST_READY || gState == ST_RESULTS)) {
+                    if (PlatformIsFolder(files.paths[0])) { UseFolder(files.paths[0]); gState = ST_MENU; }
+                    else if (files.count > 1) {   // several songs at once: a long walk
+                        gQueue.clear();
+                        for (unsigned k = 0; k < files.count && (int)gQueue.size() < kWalkMaxSongs; k++)
+                            if (!PlatformIsFolder(files.paths[k])) gQueue.push_back(files.paths[k]);
+                        gState = ST_MENU;
+                        BeginLoadWalk();
+                    }
+                    else BeginLoad(files.paths[0], false);
+                }
                 UnloadDroppedFiles(files);
             }
         }
@@ -5476,7 +6815,7 @@ int main(int argc, char** argv)
                 if (gJob.stage.load() == 3) FinishLoad();
                 break;
             case ST_PLAYING:
-                if (gSim) gSimTime += dt; else SyncClock();
+                if (gSim) gSimTime += dt * PlayRate(); else SyncClock();
                 t = SongTime();
                 UpdatePlaying(t);
                 if (gState == ST_PLAYING && !gSim && (Key(KEY_ESCAPE) || Key(KEY_P) || !IsWindowFocused())) {
@@ -5494,6 +6833,9 @@ int main(int argc, char** argv)
             case ST_CALIBRATE:
                 UpdateCalibration(dt);
                 break;
+            case ST_HOME:
+                UpdateRoomCat(dt);
+                break;
             default: break;
         }
         if (gState != ST_PLAYING) { LaneKeyEvent drop[32]; while (PlatformPollKeys(drop, 32) == 32) {} }
@@ -5503,14 +6845,15 @@ int main(int argc, char** argv)
         if (gLog && robotCalibrate) {
             if (gRobotFinished || NowSeconds() - robotStart > 60.0) quit = true;
         } else if (gLog) {   // end-to-end test: report once the walk is over, or give up
-            const bool timedOut = NowSeconds() - robotStart > 120.0;
+            const bool timedOut = NowSeconds() - robotStart > std::max(120.0, gSong.duration + 60.0);
             if ((gState == ST_RESULTS || timedOut) && robotDone == 0.0) {
                 robotDone = NowSeconds();
                 const double played = std::max(1.0, robotDone - robotStart);
                 fprintf(gLog, "\n%s\n", timedOut ? "TIMED OUT before the song ended" : "song finished");
                 if (timedOut) fprintf(gLog, "state %d, window focused: %s\n", (int)gState, IsWindowFocused() ? "yes" : "no");
-                fprintf(gLog, "keys: %d sent, %d blocked (window not in front); read through %s\n", gRobotSent.load(), gRobotBlocked.load(),
-                        gRawKeys ? "the raw input thread" : "per-frame polling");
+                fprintf(gLog, "keys: %d sent, %d blocked (window not in front); read through %s; lane keys %s %s %s %s; chords %s; %d notes in the chart played\n",
+                        gRobotSent.load(), gRobotBlocked.load(), gRawKeys ? "the raw input thread" : "per-frame polling", ActionKey(0), ActionKey(1), ActionKey(2), ActionKey(3),
+                        gCfg.chords ? "on" : "off", gChart ? (int)gChart->time.size() : 0);
                 fprintf(gLog, "timing: %d hits, sent vs measured differs by %.2f ms on average, %.2f ms at worst\n", gHitErrorCount,
                         gHitErrorCount ? gHitErrorSum / gHitErrorCount : 0.0, gHitErrorMax);
                 fprintf(gLog, "result: score %d, %d purrfect, %d nice, %d ok, %d miss, best streak %d, accuracy %.1f%%\n", gScore, gCount[0], gCount[1], gCount[2],
@@ -5535,6 +6878,14 @@ int main(int argc, char** argv)
                 fprintf(gLog, "\npaid: %d fish and %d xp for the walk, %d fish for levels reached (level %d -> %d)", gEarn.fish, gEarn.xp, gEarn.levelFish,
                         gEarn.levelBefore, gEarn.levelAfter);
                 fprintf(gLog, "\nnow: level %d, %d xp, %d fish", LevelOf(gProgress.xp), gProgress.xp, gProgress.fish);
+                if (gSegStart.size() > 1) {
+                    fprintf(gLog, "\nlong walk: %d songs, %.1f s in all, %d notes on this difficulty, %d bars;", (int)gSegStart.size(), gSong.duration,
+                            (int)gSong.charts[gCfg.diff].time.size(), (int)gSong.bars.size());
+                    for (size_t k = 0; k < gSegStart.size(); k++) fprintf(gLog, "  [%s from %.1f s]", gSegName[k].c_str(), gSegStart[k]);
+                }
+                fprintf(gLog, "\npostcards: this walk earned %d stamp(s); now %d of %d places, %d of %d stamps; seconds in each place:", gEarn.newStamps, CardCount(), kPlaces,
+                        StampCount(), kPlaces * 3);
+                for (int i = 0; i < kPlaces; i++) if (gWalkSeen[i] > 0.0f) fprintf(gLog, "  [%s %.1f s, %.1f s by night]", kVariantName[i / 3][i % 3], gWalkSeen[i], gWalkNight[i]);
                 EnsureToday();
                 fprintf(gLog, "\ntoday (day %d):", gDaily.day);
                 for (int i = 0; i < 3; i++) fprintf(gLog, "  [%s: %s, %d fish]", GoalText(gGoals[i]), (gDaily.done >> i) & 1 ? "done" : "open", gGoals[i].fish);
@@ -5546,12 +6897,21 @@ int main(int argc, char** argv)
                 if (const SongEntry* e = FindSong(gSongPath)) fprintf(gLog, "library: \"%s\" best on difficulty %d: %.4f, score %d\n", e->name.c_str(), gCfg.diff, e->best[gCfg.diff], e->score[gCfg.diff]);
                 fflush(gLog);
             }
-            if (robotDone > 0.0 && (gRobotFinished || NowSeconds() - robotDone > 20.0)) {
+            if (robotDone > 0.0 && gRobotPractice && (gRobotFinished || NowSeconds() - robotDone > 120.0)) {
+                fprintf(gLog, "practice: timing page opened: %s; part offered %d of %d (the worst); speed choice %d; started: %s; runs %d; best %.1f%%; paused: %s; "
+                              "back on the timing page: %s; the walk's results restored: %s; playback speed now %.2f\n",
+                        gPracticeCheck.page == 1 ? "yes" : "NO", gPracticeCheck.part + 1, (int)gParts.size(), gPracticeCheck.speed, gPracticeCheck.started ? "yes" : "NO",
+                        gPracticeRuns, gPracticeCheck.part >= 0 && gPracticeCheck.part < (int)gPracticeBest.size() ? gPracticeBest[gPracticeCheck.part] * 100.0f : -1.0f,
+                        gPracticeCheck.paused ? "yes" : "NO", gPracticeCheck.back ? "yes" : "NO", gPracticeCheck.restored ? "yes" : "NO", PlayRate());
+                quit = true;
+            } else if (robotDone > 0.0 && !gRobotPractice && (gRobotFinished || NowSeconds() - robotDone > 20.0)) {
                 fprintf(gLog, "shop: wardrobe opened: %s; tried on hat %d while it was not owned; fish %d -> %d; owned mask %u -> %u; wearing hat %d; back in menu: %s\n",
                         gShop.inWardrobe ? "yes" : "NO", gShop.triedOn, gShop.fishBefore, gShop.fishAfter, gShop.ownedBefore, gShop.ownedAfter, gShop.hat,
                         gShop.backInMenu ? "yes" : "NO");
                 fprintf(gLog, "home: opened: %s; the room showed rug %d while it was not owned; fish %d -> %d; rug placed %d; owned mask %u\n", gShop.inHome ? "yes" : "NO",
                         gShop.homeLooked, gShop.homeFishBefore, gShop.homeFishAfter, gShop.homeRug, gShop.homeOwned);
+                fprintf(gLog, "home: treat given with G: fish %d -> %d; the cat walked to its bowl and ate: %s (%.2f from the spot); petted with P: %s\n",
+                        gShop.treatFishBefore, gShop.treatFishAfter, gShop.ate ? "yes" : "NO", gShop.atBowl, gShop.petted ? "yes" : "NO");
                 quit = true;
             }
         }
@@ -5562,6 +6922,7 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (gBakeCards && gState == ST_ALBUM) BakePostcards();
         BeginTextureMode(gCanvas);
         DrawFrame(t);
         EndTextureMode();
@@ -5569,10 +6930,21 @@ int main(int argc, char** argv)
         if (gSim) {
             shotFrames++;
             if (shotHold < 0) {
-                const bool timed = shotView == "play" || shotView == "pause" || shotView == "results" || shotView == "tutorial";
-                if (gState == ST_MENU || gState == ST_WARDROBE || gState == ST_SETTINGS || gState == ST_CALIBRATE || gState == ST_HOME || !timed ? shotFrames >= 180 : gSimTime >= shotAt) {
+                const bool timed = shotView == "play" || shotView == "pause" || shotView == "results" || shotView == "tutorial" || shotView == "timing" ||
+                                   shotView == "practice";
+                if (gState == ST_MENU || gState == ST_WARDROBE || gState == ST_SETTINGS || gState == ST_CALIBRATE || gState == ST_HOME || gState == ST_ALBUM || !timed ? shotFrames >= 180 : gSimTime >= shotAt) {
                     if (shotView == "pause") { gPausedAt = t; gState = ST_PAUSED; shotHold = 40; }
                     else if (shotView == "results") { FinishGame(); shotHold = 90; }
+                    else if (shotView == "timing" || shotView == "practice") {
+                        FinishGame();
+                        gResultsPage = 1;
+                        float worst = 2.0f;
+                        for (size_t k = 0; k < gParts.size(); k++)
+                            if (PartAccuracy(gParts[k]) < worst) { worst = PartAccuracy(gParts[k]); gPracticePart = (int)k; }
+                        if (shotHomeSel >= 0) gPracticePart = std::clamp(shotHomeSel, 0, (int)gParts.size() - 1);   // --home-sel doubles as the part to show
+                        if (shotView == "practice") { gPracticeSpeed = 1; StartPractice(); shotHold = 320; }
+                        else shotHold = 90;
+                    }
                     else shotHold = 0;
                 }
             } else if (shotHold > 0) {

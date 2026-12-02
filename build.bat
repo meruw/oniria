@@ -1,9 +1,11 @@
 @echo off
-rem Builds build\oniria.exe with MSVC. Fetches raylib on first run.
+rem Builds build\oniria.exe with MSVC. Fetches raylib and dr_flac on first run.
 setlocal
 set "ROOT=%~dp0"
 
-if exist "%ROOT%third_party\raylib\include\raylib.h" goto have_raylib
+if not exist "%ROOT%third_party\raylib\include\raylib.h" goto fetch
+if exist "%ROOT%third_party\dr_libs\dr_flac.h" goto have_raylib
+:fetch
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\fetch_raylib.ps1"
 if errorlevel 1 exit /b 1
 :have_raylib
@@ -20,11 +22,11 @@ if errorlevel 1 goto no_msvc
 
 if not exist "%ROOT%build" mkdir "%ROOT%build"
 cl /nologo /std:c++17 /O2 /fp:fast /EHsc /utf-8 /W3 /MD /DNDEBUG ^
-   /I"%ROOT%third_party\raylib\include" ^
+   /I"%ROOT%third_party\raylib\include" /I"%ROOT%third_party\dr_libs" ^
    /Fo"%ROOT%build\\" /Fe"%ROOT%build\oniria.exe" ^
-   "%ROOT%src\main.cpp" "%ROOT%src\analysis.cpp" "%ROOT%src\sfx.cpp" "%ROOT%src\platform_win.cpp" ^
+   "%ROOT%src\main.cpp" "%ROOT%src\analysis.cpp" "%ROOT%src\sfx.cpp" "%ROOT%src\platform_win.cpp" "%ROOT%src\flac.cpp" ^
    /link /LIBPATH:"%ROOT%third_party\raylib\lib" ^
-   raylib.lib winmm.lib gdi32.lib user32.lib shell32.lib opengl32.lib comdlg32.lib ^
+   raylib.lib winmm.lib gdi32.lib user32.lib shell32.lib opengl32.lib comdlg32.lib ole32.lib ^
    /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
 if errorlevel 1 exit /b 1
 echo Built %ROOT%build\oniria.exe

@@ -38,8 +38,181 @@ float Percentile(std::vector<float> v, double p)
     return v[k];
 }
 
+// The song's beat grid as the chart builder sees it.
+struct Grid {
+    const SongAnalysis* song = nullptr;
+    bool ok() const { return song && song->bars.size() >= 4; }
+
+    // Index of the last beat at or before t, or -1.
+    int BeatAt(double t) const
+    {
+        const std::vector<double>& b = song->beats;
+        return (int)(std::upper_bound(b.begin(), b.end(), t) - b.begin()) - 1;
+    }
+    // Index of the bar t falls in, or -1 before the first bar.
+    int BarAt(double t) const
+    {
+        const std::vector<double>& b = song->bars;
+        return (int)(std::upper_bound(b.begin(), b.end(), t) - b.begin()) - 1;
+    }
+    // Where t sits within its beat, 0..1, or -1 outside the grid.
+    double Phase(double t) const
+    {
+        const int i = BeatAt(t);
+        const std::vector<double>& b = song->beats;
+        if (i < 0 || i + 1 >= (int)b.size()) return -1.0;
+        return (t - b[i]) / (b[i + 1] - b[i]);
+    }
+    // Sixteenth of the bar t is nearest to, 0..15, or -1.
+    int Slot(double t) const
+    {
+        const int bar = BarAt(t);
+        const std::vector<double>& b = song->bars;
+        if (bar < 0 || bar + 1 >= (int)b.size()) return -1;
+        return std::min(15, (int)std::lround((t - b[bar]) / (b[bar + 1] - b[bar]) * 16.0));
+    }
+    bool IsDownbeat(double t) const
+    {
+        const int bar = BarAt(t);
+        if (bar < 0) return false;
+        const int i = BeatAt(t);
+        return i >= 0 && std::fabs(song->beats[i] - song->bars[bar]) < 1e-6 && Phase(t) < 0.12;
+    }
+};
+
+// How much a note at time t suits the grid: on the beat is best, then the
+// off-beat eighth, then sixteenths; onsets between grid lines are kept only
+// when they are strong. Without a grid every onset counts the same.
+float GridWeight(const Grid& g, double t, int diff)
+{
+    if (!g.ok()) return 1.0f;
+    const double ph = g.Phase(t);
+    if (ph < 0.0) return 1.0f;
+    const double q = ph * 4.0;                     // in sixteenths
+    const double off = std::fabs(q - std::round(q));
+    const int sixteenth = (int)std::lround(q) & 3;
+    if (off > 0.3) return diff == DIFF_GENTLE ? 0.35f : 0.6f;   // between grid lines (swing, triplets, a loose onset)
+    if (sixteenth == 0) return g.IsDownbeat(t) ? 1.45f : 1.3f;
+    if (sixteenth == 2) return 1.05f;
+    return diff == DIFF_GENTLE ? 0.5f : diff == DIFF_NORMAL ? 0.8f : 0.95f;
+}
+
+// Louder parts of the song (by rank among its bars) get more of the notes.
+float SectionWeight(const Grid& g, double t)
+{
+    if (!g.ok()) return 1.0f;
+    const int bar = g.BarAt(t);
+    if (bar < 0 || bar >= (int)g.song->barEnergy.size()) return 1.0f;
+    return 0.7f + 0.6f * g.song->barEnergy[(size_t)bar];
+}
+
+// Beat tracking after Ellis (2007): a tempo from the autocorrelation of the
+// onset envelope, then the sequence of beats that best lines up with onsets
+// while keeping close to that tempo, found by dynamic programming. Beats are
+// returned in envelope frames.
+void TrackBeats(const std::vector<float>& onset, double frameSec,
+                std::vector<double>& beats, double& bpm, float& confidence)
+{
+    beats.clear();
+    bpm = 0.0;
+    confidence = 0.0f;
+    const int n = (int)onset.size();
+    const int minLag = (int)std::lround(60.0 / 200.0 / frameSec);
+    const int maxLag = (int)std::lround(60.0 / 55.0 / frameSec);
+    if (n < maxLag * 12) return;
+
+    // Remove the slow trend, keep what rises above it, and normalize.
+    std::vector<double> prefix((size_t)n + 1, 0.0);
+    for (int i = 0; i < n; i++) prefix[(size_t)i + 1] = prefix[(size_t)i] + onset[(size_t)i];
+    const int w = std::max(2, (int)std::lround(0.2 / frameSec));
+    std::vector<float> o((size_t)n);
+    double sum = 0.0, sumSq = 0.0;
+    for (int i = 0; i < n; i++) {
+        const int lo = std::max(0, i - w), hi = std::min(n, i + w + 1);
+        const double mean = (prefix[(size_t)hi] - prefix[(size_t)lo]) / (double)(hi - lo);
+        o[(size_t)i] = (float)std::max(0.0, onset[(size_t)i] - mean);
+        sum += o[(size_t)i];
+        sumSq += (double)o[(size_t)i] * o[(size_t)i];
+    }
+    const double mean = sum / n, sd = std::sqrt(std::max(1e-12, sumSq / n - mean * mean));
+    for (float& v : o) v = (float)(v / sd);
+
+    // Tempo: autocorrelation, with a little help from twice the lag, under a
+    // broad preference for tempos near 120 beats a minute.
+    std::vector<double> ac((size_t)maxLag * 2 + 2, 0.0);
+    for (int lag = minLag; lag <= maxLag * 2 + 1 && lag < n; lag++) {
+        double a = 0.0;
+        for (int i = 0; i + lag < n; i++) a += (double)o[(size_t)i] * o[(size_t)(i + lag)];
+        ac[(size_t)lag] = a / (double)(n - lag);
+    }
+    auto tempoScore = [&](int lag) {
+        const double b = 60.0 / (lag * frameSec);
+        const double octaves = std::log2(b / 120.0);
+        return std::exp(-0.5 * octaves * octaves / (0.9 * 0.9)) * (ac[(size_t)lag] + 0.5 * ac[(size_t)lag * 2]);
+    };
+    int bestLag = minLag;
+    for (int lag = minLag; lag <= maxLag; lag++)
+        if (tempoScore(lag) > tempoScore(bestLag)) bestLag = lag;
+    double period = bestLag;
+    if (bestLag > minLag && bestLag < maxLag) {
+        const double a = tempoScore(bestLag - 1), b = tempoScore(bestLag), c = tempoScore(bestLag + 1);
+        const double den = a - 2.0 * b + c;
+        if (den < 0.0) period += std::max(-0.5, std::min(0.5, 0.5 * (a - c) / den));
+    }
+
+    // Dynamic programming: each frame's best score as the latest beat of a
+    // sequence, penalising gaps that stray from the period.
+    const double tightness = 100.0;
+    std::vector<float> score((size_t)n);
+    std::vector<int> back((size_t)n, -1);
+    const int far = (int)std::lround(period * 2.0), near = std::max(1, (int)std::lround(period * 0.5));
+    for (int t = 0; t < n; t++) {
+        double best = 0.0;
+        int from = -1;
+        for (int u = std::max(0, t - far); u <= t - near; u++) {
+            const double r = std::log((double)(t - u) / period);
+            const double v = score[(size_t)u] - tightness * r * r;
+            if (v > best) { best = v; from = u; }
+        }
+        score[(size_t)t] = (float)(o[(size_t)t] + best);
+        back[(size_t)t] = from;
+    }
+    int last = n - 1;
+    for (int t = std::max(0, n - (int)period); t < n; t++)
+        if (score[(size_t)t] > score[(size_t)last]) last = t;
+    for (int t = last; t >= 0; t = back[(size_t)t]) beats.push_back((double)t);
+    std::reverse(beats.begin(), beats.end());
+
+    // Keep only the stretch where there is music: drop beats in quiet lead-ins and tails.
+    int firstLoud = -1, lastLoud = -1;
+    for (int i = 0; i < n; i++) if (o[(size_t)i] > 1.5f) { if (firstLoud < 0) firstLoud = i; lastLoud = i; }
+    std::vector<double> kept;
+    for (double b : beats)
+        if (b >= firstLoud - period * 0.5 && b <= lastLoud + period * 0.5) kept.push_back(b);
+    beats.swap(kept);
+    if (beats.size() < 16) { beats.clear(); return; }
+
+    // Confidence: onset strength right at the beats against the song as a whole.
+    auto peak = [&](double f) {
+        const int c = (int)std::lround(f);
+        float m = 0.0f;
+        for (int i = std::max(0, c - 2); i <= std::min(n - 1, c + 2); i++) m = std::max(m, o[(size_t)i]);
+        return m;
+    };
+    double atBeats = 0.0, overall = 0.0;
+    for (double b : beats) atBeats += peak(b);
+    int samples = 0;
+    for (int i = 0; i < n; i += 3) { overall += peak(i); samples++; }
+    int steady = 0;
+    for (size_t i = 1; i < beats.size(); i++)
+        steady += std::fabs((beats[i] - beats[i - 1]) / period - 1.0) < 0.1;
+    confidence = (float)((atBeats / beats.size()) / std::max(1e-6, overall / samples));
+    if ((double)steady / (beats.size() - 1) < 0.8) confidence = std::min(confidence, 1.0f);
+    bpm = 60.0 / (period * frameSec);
+}
+
 // Picks the strongest onsets that respect a minimum gap, then spreads them over four lanes.
-void BuildChart(const std::vector<Candidate>& cands, double frameSec, double timeOffset,
+void BuildChart(const std::vector<Candidate>& cands, const Grid& grid, double frameSec, double timeOffset,
                 double duration, int diff, Chart& out)
 {
     static const double kGap[DIFF_COUNT]         = { 0.42, 0.24, 0.13 };   // min seconds between notes
@@ -53,10 +226,16 @@ void BuildChart(const std::vector<Candidate>& cands, double frameSec, double tim
     out.lane.clear();
     if (cands.empty()) return;
 
+    // Onsets compete on their strength, weighted by where they sit in the bar
+    // and how intense that part of the song is.
+    std::vector<float> weight(cands.size());
+    for (size_t i = 0; i < cands.size(); i++) {
+        const double t = cands[i].frame * frameSec + timeOffset;
+        weight[i] = cands[i].strength * GridWeight(grid, t, diff) * SectionWeight(grid, t);
+    }
     std::vector<int> order(cands.size());
     std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(),
-              [&](int a, int b) { return cands[a].strength > cands[b].strength; });
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return weight[a] > weight[b]; });
 
     const int gapFrames = std::max(1, (int)std::lround(kGap[diff] / frameSec));
     const int lastFrame = cands.back().frame;
@@ -67,7 +246,8 @@ void BuildChart(const std::vector<Candidate>& cands, double frameSec, double tim
     for (int idx : order) {
         if (picked.size() >= target) break;
         const Candidate& c = cands[idx];
-        if (c.strength < kMinStrength[diff]) break;
+        if (c.strength < kMinStrength[diff]) continue;
+        if (weight[idx] < kMinStrength[diff] * 0.75f) break;
         int lo = std::max(0, c.frame - gapFrames + 1);
         int hi = std::min(lastFrame, c.frame + gapFrames - 1);
         bool free = true;
@@ -97,13 +277,16 @@ void BuildChart(const std::vector<Candidate>& cands, double frameSec, double tim
         { 0, 1, 2, 3 }, { 1, 0, 3, 2 }, { 3, 2, 1, 0 }, { 2, 3, 0, 1 }, { 0, 2, 1, 3 }, { 1, 3, 0, 2 },
     };
     Rng rng{ 0x9E3779B9u ^ (uint32_t)picked.size() ^ ((uint32_t)diff << 20) };
-    int perm = 0, prevLane = -1, streak = 0;
+    int perm = 0, prevLane = -1, streak = 0, phrase = -1;
     double prevTime = -10.0;
 
     for (size_t k = 0; k < picked.size(); k++) {
         const Candidate& c = cands[picked[k]];
         const double t = std::max(0.0, c.frame * frameSec + timeOffset);
-        if (k > 0 && k % 16 == 0) perm = (perm + 1 + rng.below(5)) % 6;
+        // A new phrase (four bars, or sixteen notes without a grid) reshuffles the lanes.
+        const int ph = grid.ok() ? std::max(0, grid.BarAt(t)) / 4 : (int)(k / 16);
+        if (phrase >= 0 && ph != phrase) perm = (perm + 1 + rng.below(5)) % 6;
+        phrase = ph;
 
         int band = (c.centroid > q1) + (c.centroid > q2) + (c.centroid > q3);
         int lane = kPerms[perm][band];
@@ -135,6 +318,29 @@ void BuildChart(const std::vector<Candidate>& cands, double frameSec, double tim
         prevLane = lane;
         prevTime = t;
     }
+
+    // When a bar sounds like an earlier one, its notes take the lanes the
+    // earlier bar's notes had in the same places, so the music's repeats can
+    // be learned and played again.
+    if (!grid.ok()) return;
+    const SongAnalysis& song = *grid.song;
+    std::vector<std::vector<int>> slotLane(song.bars.size(), std::vector<int>(16, -1));
+    for (size_t i = 0; i < out.time.size(); i++) {
+        if (i > 0 && out.time[i - 1] == out.time[i]) continue;   // second note of a chord
+        const int bar = grid.BarAt(out.time[i]), slot = grid.Slot(out.time[i]);
+        if (bar < 0 || slot < 0 || bar >= (int)song.bars.size()) continue;
+        const int from = bar < (int)song.barRepeats.size() ? song.barRepeats[(size_t)bar] : -1;
+        if (from >= 0 && slotLane[(size_t)from][(size_t)slot] >= 0) {
+            // Within a phrase the pattern comes back as it was; in a later
+            // phrase it is moved over by one lane per phrase, so the rhythm
+            // returns but one bar's pattern does not tilt the song towards some keys.
+            const int lane = slotLane[(size_t)from][(size_t)slot];
+            out.lane[i] = (uint8_t)((lane + (bar / 4 - from / 4)) & 3);
+        }
+        slotLane[(size_t)bar][(size_t)slot] = out.lane[i];
+    }
+    for (size_t i = 1; i < out.time.size(); i++)
+        if (out.time[i - 1] == out.time[i]) out.lane[i] = (uint8_t)((out.lane[i - 1] + 2) & 3);
 }
 
 // Gives a chart some shape after the fact.
@@ -275,6 +481,16 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
     std::vector<float> flux[3], energy[3], centroid(nf);
     for (int b = 0; b < 3; b++) { flux[b].resize(nf); energy[b].resize(nf); }
 
+    // A coarse spectrum (twelve log-spaced bands) kept for every frame, to see
+    // where the harmony changes when looking for the first beat of each bar.
+    const int kCoarse = 12;
+    std::vector<uint8_t> coarseOf(kFftHalf, 255);
+    for (int k = edges[0]; k < edges[3]; k++) {
+        const double hz = std::max(60.0, k * binHz);
+        coarseOf[k] = (uint8_t)std::min(kCoarse - 1, (int)(std::log(hz / 60.0) / std::log(10000.0 / 60.0) * kCoarse));
+    }
+    std::vector<float> coarse(nf * (size_t)kCoarse, 0.0f);
+
     std::vector<float> re(kFftSize), im(kFftSize), prev(kFftHalf, 0.0f);
     for (size_t f = 0; f < nf; f++) {
         // Slide the window along: keep the overlap, mix down only the new samples.
@@ -307,6 +523,7 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
                 const float d = m - prev[k];
                 prev[k] = m;
                 en += m;
+                coarse[f * (size_t)kCoarse + coarseOf[k]] += m;
                 if (d > 0.0f) { fl += d; centSum += d * (float)k; centTotal += d; }
             }
             flux[b][f] = fl;
@@ -357,8 +574,6 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
     out.hop       = frameSec;
     out.envOffset = (kFftSize / 2) / fs;
     const double noteOffset = out.envOffset + kOnsetBias;
-    for (int d = 0; d < DIFF_COUNT; d++)
-        BuildChart(cands, frameSec, noteOffset, out.duration, d, out.charts[d]);
 
     // Envelopes for the visuals, normalized so typical loud passages reach about 1.
     std::vector<float>* dst[3] = { &out.low, &out.mid, &out.high };
@@ -367,6 +582,102 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
         dst[b]->resize(nf);
         for (size_t i = 0; i < nf; i++) (*dst[b])[i] = std::min(1.3f, energy[b][i] / ref);
     }
+
+    // ---- Beat grid ----
+    out.beats.clear(); out.bars.clear(); out.barEnergy.clear(); out.barRepeats.clear();
+    out.bpm = 0.0; out.beatConfidence = 0.0f;
+    float bandMean[3];
+    for (int b = 0; b < 3; b++) {
+        double m = 0.0;
+        for (float v : flux[b]) m += v;
+        bandMean[b] = (float)std::max(1e-9, m / (double)nf);
+    }
+    {
+        std::vector<float> onset(nf);
+        for (size_t i = 0; i < nf; i++)
+            onset[i] = flux[0][i] / bandMean[0] + flux[1][i] / bandMean[1] + 0.7f * flux[2][i] / bandMean[2];
+        for (size_t i = 0; i < std::min<size_t>(nf, 3); i++) onset[i] = 0.0f;   // the first frames see the whole spectrum appear at once
+        std::vector<double> beatFrames;
+        double bpm = 0.0;
+        float confidence = 0.0f;
+        TrackBeats(onset, frameSec, beatFrames, bpm, confidence);
+        out.beatConfidence = confidence;
+        if (confidence >= 1.35f && beatFrames.size() >= 16) {
+            out.bpm = bpm;
+            for (double f : beatFrames) out.beats.push_back(f * frameSec + noteOffset);
+
+            // The first beat of a bar is where the harmony changes most (and
+            // the bass is strongest): pick the one of four phases that wins.
+            const size_t nb = beatFrames.size();
+            std::vector<std::vector<float>> spec(nb, std::vector<float>((size_t)kCoarse, 0.0f));
+            std::vector<float> bass(nb, 0.0f);
+            for (size_t i = 0; i + 1 < nb; i++) {
+                const size_t a = (size_t)beatFrames[i], b = std::min(nf, (size_t)beatFrames[i + 1]);
+                for (size_t f = a; f < b; f++)
+                    for (int j = 0; j < kCoarse; j++) spec[i][(size_t)j] += coarse[f * (size_t)kCoarse + (size_t)j];
+                const float len = (float)std::max<size_t>(1, b - a);
+                for (float& v : spec[i]) v /= len;
+                for (size_t f = a; f < std::min(nf, a + 3); f++) bass[i] = std::max(bass[i], flux[0][f] / bandMean[0]);
+            }
+            double phaseScore[4] = {};
+            for (size_t i = 1; i + 1 < nb; i++) {
+                double change = 0.0, size = 0.0;
+                for (int j = 0; j < kCoarse; j++) {
+                    const double d = spec[i][(size_t)j] - spec[i - 1][(size_t)j];
+                    change += d * d;
+                    size += (double)spec[i][(size_t)j] * spec[i][(size_t)j];
+                }
+                phaseScore[i % 4] += std::sqrt(change / std::max(1e-9, size)) + 0.15 * bass[i];
+            }
+            int downbeat = 0;
+            for (int k = 1; k < 4; k++) if (phaseScore[k] > phaseScore[downbeat]) downbeat = k;
+            for (size_t i = (size_t)downbeat; i < nb; i += 4) out.bars.push_back(out.beats[i]);
+
+            // Per bar: how loud it is, and a rhythm fingerprint (onsets in each
+            // band at each sixteenth) to recognise bars that come back.
+            const size_t nbar = out.bars.size();
+            std::vector<float> loud(nbar, 0.0f);
+            std::vector<std::vector<float>> print(nbar, std::vector<float>(48, 0.0f));
+            for (size_t k = 0; k + 1 < nbar; k++) {
+                const double t0 = out.bars[k], t1 = out.bars[k + 1];
+                const size_t f0 = (size_t)std::max(0.0, (t0 - noteOffset) / frameSec);
+                const size_t f1 = std::min(nf, (size_t)std::max(0.0, (t1 - noteOffset) / frameSec));
+                for (size_t f = f0; f < f1; f++) {
+                    loud[k] += out.low[f] + out.mid[f] + out.high[f];
+                    const int slot = std::min(15, (int)((double)(f - f0) / std::max<size_t>(1, f1 - f0) * 16.0));
+                    for (int b = 0; b < 3; b++) print[k][(size_t)(slot * 3 + b)] += flux[b][f] / bandMean[b];
+                }
+                loud[k] /= (float)std::max<size_t>(1, f1 - f0);
+                double norm = 0.0;
+                for (float v : print[k]) norm += (double)v * v;
+                norm = std::sqrt(std::max(1e-12, norm));
+                for (float& v : print[k]) v = (float)(v / norm);
+            }
+            if (nbar > 1) loud[nbar - 1] = loud[nbar - 2];
+            std::vector<int> byLoud(nbar);
+            std::iota(byLoud.begin(), byLoud.end(), 0);
+            std::sort(byLoud.begin(), byLoud.end(), [&](int a, int b) { return loud[(size_t)a] < loud[(size_t)b]; });
+            out.barEnergy.assign(nbar, 0.5f);
+            for (size_t r = 0; r < nbar; r++)
+                out.barEnergy[(size_t)byLoud[r]] = nbar > 1 ? (float)r / (float)(nbar - 1) : 0.5f;
+            out.barRepeats.assign(nbar, -1);
+            for (size_t k = 1; k + 1 < nbar; k++) {
+                // The closest similar bar in the last sixteen: repeats are
+                // copied along a chain, phrase by phrase.
+                float best = 0.92f;
+                for (size_t a = k > 16 ? k - 16 : 0; a < k; a++) {
+                    if (std::fabs(loud[a] - loud[k]) > 0.25f * std::max(loud[a], loud[k])) continue;
+                    float dot = 0.0f;
+                    for (int j = 0; j < 48; j++) dot += print[a][(size_t)j] * print[k][(size_t)j];
+                    if (dot >= best - 0.01f) { best = std::max(best, dot); out.barRepeats[k] = (int)a; }
+                }
+            }
+        }
+    }
+    Grid grid;
+    grid.song = &out;
+    for (int d = 0; d < DIFF_COUNT; d++)
+        BuildChart(cands, grid, frameSec, noteOffset, out.duration, d, out.charts[d]);
     {
         const float ref = std::max(1e-6f, Percentile(flux[0], 0.99));
         out.pulse.resize(nf);

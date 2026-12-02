@@ -5,9 +5,12 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
+#include <shlobj.h>
+#include <shellapi.h>
 
 #include "platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <thread>
@@ -40,7 +43,7 @@ bool PlatformOpenAudioDialog(void* ownerWindow, std::string& outUtf8Path)
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = (HWND)ownerWindow;
-    ofn.lpstrFilter = L"Audio (MP3, OGG, WAV, QOA)\0*.mp3;*.ogg;*.wav;*.qoa\0All files\0*.*\0";
+    ofn.lpstrFilter = L"Audio (MP3, OGG, WAV, QOA, FLAC)\0*.mp3;*.ogg;*.wav;*.qoa;*.flac\0All files\0*.*\0";
     ofn.lpstrFile   = file;
     ofn.nMaxFile    = (DWORD)(sizeof(file) / sizeof(file[0]));
     ofn.lpstrTitle  = L"Choose a song";
@@ -48,6 +51,84 @@ bool PlatformOpenAudioDialog(void* ownerWindow, std::string& outUtf8Path)
     if (!GetOpenFileNameW(&ofn)) return false;
     outUtf8Path = Narrow(file);
     return !outUtf8Path.empty();
+}
+
+bool PlatformPickFolder(void* ownerWindow, std::string& outUtf8Path)
+{
+    // The newer folder dialog needs COM on this thread.
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    BROWSEINFOW bi = {};
+    bi.hwndOwner = (HWND)ownerWindow;
+    bi.lpszTitle = L"Choose a folder of music";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+    PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&bi);
+    bool ok = false;
+    if (item) {
+        wchar_t path[MAX_PATH] = L"";
+        if (SHGetPathFromIDListW(item, path)) {
+            outUtf8Path = Narrow(path);
+            ok = !outUtf8Path.empty();
+        }
+        CoTaskMemFree(item);
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return ok;
+}
+
+static bool IsAudioName(const wchar_t* name)
+{
+    const wchar_t* dot = wcsrchr(name, L'.');
+    if (!dot) return false;
+    static const wchar_t* kExt[] = { L".mp3", L".ogg", L".wav", L".qoa", L".flac" };
+    for (const wchar_t* e : kExt) if (_wcsicmp(dot, e) == 0) return true;
+    return false;
+}
+
+static void ListAudio(const std::wstring& folder, int depth, size_t limit, std::vector<std::string>& out)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((folder + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    std::vector<std::wstring> inner;
+    do {
+        if (fd.cFileName[0] == L'.' || (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) continue;
+        const std::wstring path = folder + L"\\" + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (depth < 2) inner.push_back(path); }
+        else if (IsAudioName(fd.cFileName) && out.size() < limit) out.push_back(Narrow(path.c_str()));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    for (const std::wstring& f : inner) if (out.size() < limit) ListAudio(f, depth + 1, limit, out);
+}
+
+std::vector<std::string> PlatformListAudio(const std::string& utf8Folder, size_t limit)
+{
+    std::vector<std::string> out;
+    std::wstring folder = Widen(utf8Folder).data();
+    while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/')) folder.pop_back();
+    ListAudio(folder, 0, limit, out);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::vector<std::string> PlatformArgs(int argc, char** argv)
+{
+    std::vector<std::string> out;
+    int count = 0;
+    if (LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        for (int i = 0; i < count; i++) out.push_back(Narrow(wide[i]));
+        LocalFree(wide);
+    }
+    if ((int)out.size() != argc) {   // should not happen; fall back to what we were given
+        out.clear();
+        for (int i = 0; i < argc; i++) out.push_back(argv[i]);
+    }
+    return out;
+}
+
+bool PlatformIsFolder(const std::string& utf8Path)
+{
+    const DWORD a = GetFileAttributesW(Widen(utf8Path).data());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 bool PlatformReadFile(const std::string& utf8Path, std::vector<uint8_t>& out)
@@ -92,10 +173,16 @@ static bool SendScan(void* window, WORD scan, bool extended, bool down)
     return SendInput(1, &in, sizeof(in)) == 1;
 }
 
+static std::atomic<int> gLaneScan[4] = { { 0x20 }, { 0x21 }, { 0x24 }, { 0x25 } };   // D F J K unless changed
+
+void PlatformSetLaneKeys(const int scanCodes[4])
+{
+    for (int i = 0; i < 4; i++) gLaneScan[i].store(scanCodes[i]);
+}
+
 bool PlatformSendLaneKey(void* window, int lane, bool down)
 {
-    static const WORD kScan[4] = { 0x20, 0x21, 0x24, 0x25 };   // D F J K
-    return lane >= 0 && lane < 4 && SendScan(window, kScan[lane], false, down);
+    return lane >= 0 && lane < 4 && SendScan(window, (WORD)gLaneScan[lane].load(), false, down);
 }
 
 bool PlatformSendKey(void* window, int virtualKey, bool down)
@@ -142,12 +229,7 @@ bool                  gHeld[4] = {};
 int LaneFromScanCode(USHORT makeCode, bool extended)
 {
     if (!extended) {
-        switch (makeCode) {
-            case 0x20: return 0;   // D
-            case 0x21: return 1;   // F
-            case 0x24: return 2;   // J
-            case 0x25: return 3;   // K
-        }
+        for (int i = 0; i < 4; i++) if (makeCode == gLaneScan[i].load(std::memory_order_relaxed)) return i;
     } else {
         switch (makeCode) {
             case 0x4B: return 0;   // Left
@@ -246,10 +328,54 @@ int PlatformPollKeys(LaneKeyEvent* out, int maxEvents)
 
 #include "platform.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <dirent.h>
+#include <strings.h>
+#include <sys/stat.h>
 #include <thread>
 
 bool PlatformOpenAudioDialog(void*, std::string&) { return false; }
+bool PlatformPickFolder(void*, std::string&) { return false; }
+
+std::vector<std::string> PlatformArgs(int argc, char** argv)
+{
+    return std::vector<std::string>(argv, argv + argc);   // already UTF-8 elsewhere
+}
+
+bool PlatformIsFolder(const std::string& utf8Path)
+{
+    struct stat st;
+    return stat(utf8Path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void ListAudio(const std::string& folder, int depth, size_t limit, std::vector<std::string>& out)
+{
+    DIR* d = opendir(folder.c_str());
+    if (!d) return;
+    std::vector<std::string> inner;
+    while (dirent* e = readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        const std::string path = folder + "/" + e->d_name;
+        if (PlatformIsFolder(path)) { if (depth < 2) inner.push_back(path); continue; }
+        const char* dot = strrchr(e->d_name, '.');
+        static const char* kExt[] = { ".mp3", ".ogg", ".wav", ".qoa", ".flac" };
+        bool audio = false;
+        for (const char* x : kExt) audio = audio || (dot && strcasecmp(dot, x) == 0);
+        if (audio && out.size() < limit) out.push_back(path);
+    }
+    closedir(d);
+    for (const std::string& f : inner) if (out.size() < limit) ListAudio(f, depth + 1, limit, out);
+}
+
+std::vector<std::string> PlatformListAudio(const std::string& utf8Folder, size_t limit)
+{
+    std::vector<std::string> out;
+    ListAudio(utf8Folder, 0, limit, out);
+    std::sort(out.begin(), out.end());
+    return out;
+}
 
 bool PlatformReadFile(const std::string& utf8Path, std::vector<uint8_t>& out)
 {
@@ -277,6 +403,7 @@ void PlatformSleep(double seconds)
     if (seconds > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
 }
 
+void PlatformSetLaneKeys(const int*) {}
 bool PlatformStartKeyInput(void*) { return false; }
 void PlatformStopKeyInput() {}
 int  PlatformPollKeys(LaneKeyEvent*, int) { return 0; }

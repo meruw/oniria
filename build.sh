@@ -23,10 +23,23 @@ if [ ! -f "$RAYLIB/include/raylib.h" ]; then
     rm "$ROOT/third_party/$NAME.tar.gz"
 fi
 
+# FLAC decoding: dr_flac.h from the same raylib release's sources (the prebuilt library leaves it out).
+FLAC="$ROOT/third_party/dr_libs/dr_flac.h"
+if [ ! -f "$FLAC" ]; then
+    mkdir -p "$ROOT/third_party/dr_libs"
+    echo "Downloading dr_flac.h"
+    curl -fsSL -o "$FLAC" "https://raw.githubusercontent.com/raysan5/raylib/$VERSION/src/external/dr_flac.h"
+    if ! echo "4c4ecf25e31e0766871db99e31c1867524bf5aa5cd1b5e442177ffbeb6c0c183  $FLAC" | sha256sum -c - >/dev/null 2>&1; then
+        rm -f "$FLAC"
+        echo "SHA-256 mismatch for dr_flac.h" >&2
+        exit 1
+    fi
+fi
+
 mkdir -p "$ROOT/build"
 g++ -std=c++17 -O2 -ffast-math -DNDEBUG -Wall -Wno-missing-field-initializers \
-    -I"$RAYLIB/include" \
-    "$ROOT/src/main.cpp" "$ROOT/src/analysis.cpp" "$ROOT/src/sfx.cpp" "$ROOT/src/platform_win.cpp" \
+    -I"$RAYLIB/include" -I"$ROOT/third_party/dr_libs" \
+    "$ROOT/src/main.cpp" "$ROOT/src/analysis.cpp" "$ROOT/src/sfx.cpp" "$ROOT/src/platform_win.cpp" "$ROOT/src/flac.cpp" \
     "$RAYLIB/lib/libraylib.a" \
     -lGL -lm -lpthread -ldl -lrt -lX11 \
     -o "$ROOT/build/oniria"

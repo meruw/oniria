@@ -17,6 +17,20 @@ inline double NowSeconds()
 // Native "open file" dialog. Returns false if the user cancelled.
 bool PlatformOpenAudioDialog(void* ownerWindow, std::string& outUtf8Path);
 
+// Native "choose a folder" dialog. Returns false if the user cancelled.
+bool PlatformPickFolder(void* ownerWindow, std::string& outUtf8Path);
+
+// The audio files (MP3, OGG, WAV, QOA, FLAC) in a folder and the folders inside
+// it, two levels deep, sorted by path; at most `limit` of them. UTF-8 paths.
+std::vector<std::string> PlatformListAudio(const std::string& utf8Folder, size_t limit);
+
+// The command line as UTF-8. On Windows `argv` uses the old code page, so a
+// song path with accents in it would not open; this reads the real one.
+std::vector<std::string> PlatformArgs(int argc, char** argv);
+
+// True if the path is a folder.
+bool PlatformIsFolder(const std::string& utf8Path);
+
 // Reads a whole file given a UTF-8 path (raylib's own loader cannot open
 // non-ASCII paths on Windows).
 bool PlatformReadFile(const std::string& utf8Path, std::vector<uint8_t>& out);
@@ -43,6 +57,10 @@ void PlatformSleep(double seconds);
 bool PlatformFocusWindow(void* window);
 bool PlatformSendLaneKey(void* window, int lane, bool down);
 bool PlatformSendKey(void* window, int virtualKey, bool down);
+
+// The scan codes (set 1, as the keyboard sends them) of the four lane keys.
+// The arrow keys always work as well. Defaults to D F J K.
+void PlatformSetLaneKeys(const int scanCodes[4]);
 
 bool PlatformStartKeyInput(void* gameWindow);
 void PlatformStopKeyInput();

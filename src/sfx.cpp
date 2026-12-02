@@ -142,6 +142,24 @@ void BuildSfx(std::vector<float> out[SFX_COUNT])
     out[SFX_CLICK] = Buffer(0.35);
     AddTone(out[SFX_CLICK], 0.0, 700.0, 1.0, kTick, 2, 0.002);
 
+    // Purr: low rumbling noise pulsing about 26 times a second, breathing in and out.
+    out[SFX_PURR] = Buffer(1.8);
+    {
+        std::vector<float>& s = out[SFX_PURR];
+        uint32_t seed = 31337u;
+        float lp1 = 0.0f, lp2 = 0.0f;
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate;
+            seed = seed * 1664525u + 1013904223u;
+            const float noise = (float)(seed >> 8) * (2.0f / 16777216.0f) - 1.0f;
+            lp1 += (noise - lp1) * 0.02f;
+            lp2 += (lp1 - lp2) * 0.02f;
+            const double breath = t < 0.85 ? std::sin(3.14159265 * t / 0.85) : 0.7 * std::sin(3.14159265 * (t - 0.85) / 0.95);   // in, then a softer out
+            const double pulse = 0.35 + 0.65 * std::pow(0.5 + 0.5 * std::sin(kTau * 26.0 * t), 3.0);
+            s[i] = (float)(lp2 * 9.0 * pulse * std::max(0.0, breath) + 0.25 * std::sin(kTau * 52.0 * t) * pulse * std::max(0.0, breath));
+        }
+    }
+
     for (int i = 0; i < SFX_COUNT; i++) Finish(out[i]);
 }
 
@@ -175,7 +193,7 @@ bool WriteWav(const char* path, const std::vector<float>& samples)
 
 bool WriteSfxFiles(const char* folder)
 {
-    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click" };
+    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr" };
     std::vector<float> sfx[SFX_COUNT];
     BuildSfx(sfx);
     bool ok = true;
