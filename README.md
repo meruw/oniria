@@ -25,7 +25,9 @@ The cat walks by itself. Things appear on the path in time with the music, and e
 | `J` | Swat | Butterflies |
 | `K` | Ring | Bellflowers arching over the path |
 
-A soft spot of light just ahead of the cat marks where each thing should be answered. The arrow keys work too (left, down, up, right). `Esc` pauses, `F11` toggles fullscreen.
+A soft spot of light just ahead of the cat marks where each thing should be answered, and faint lines across the path (brighter at the start of each bar) cross it exactly on the beat; the cat's paws land on the beat too. The arrow keys work too (left, down, up, right). `Esc` pauses, `F11` toggles fullscreen.
+
+**Each sound has its key.** Charts are built on the song's beat, and a sound always asks for the same action: the kick drum and other deep thumps are logs to hop, the snare and other sharp cracks are yarn to bat, lighter sounds like hi-hats are butterflies to swat, and on Zoomies a bell rings in each four-bar phrase. A typical bar of kick and snare plays as hop, bat, hop, bat. The cat answers at once: every action reaches its pose within a few hundredths of a second of the key press, with a lunge, a leap or a stretch and a little bounce back, and a swiping paw leaves a bright arc.
 
 **Your keys.** Settings, Keys offers D F J K for both hands, A S D F for the left hand alone and J K L ; for the right hand alone, or any four keys you like (click one and press the new key). Things that come two at once on Zoomies can be turned off there too, and **High contrast** fades the world to soft greys and puts a clear badge, the shape of the action in dark ink, over everything that needs answering.
 
@@ -118,7 +120,7 @@ Each of the fifteen places sends a postcard the first time a walk passes through
 
 ### Settings
 
-**Settings** (from the main menu, the song screen, or `S`) has five tabs: **Sound** (music volume, effects volume, audio offset), **Game** (walking speed, key hints, how much the camera and screen effects move: still, gentle or full), **Keys** (which keys play, two at once, high contrast), **Display** (fullscreen, frame rate: 60, 120 or as fast as the display) and **Progress** (your lifetime numbers, and a reset).
+**Settings** (from the main menu, the song screen, or `S`) has five tabs: **Sound** (music volume, effects volume, audio offset), **Game** (walking speed, key hints, how much the camera and screen effects move: still, gentle or full), **Keys** (which keys play, two at once, high contrast), **Display** (fullscreen, frame rate: 60, 120 or as fast as the display, and the language: English or Spanish) and **Progress** (your lifetime numbers, and a reset).
 
 ![Settings](docs/img/settings.png)
 
@@ -222,7 +224,7 @@ All the game code is shared, but the timestamped keyboard input and the file dia
 Short version:
 
 1. **Listening.** The song is decoded to memory and analyzed once: a spectral-flux onset detector finds the moments where something starts (a kick, a snare, a note), in three frequency bands, and a beat tracker finds the pulse, the bars, how intense each bar is and which bars repeat.
-2. **Charting.** The strongest onsets become objects on the path, spaced according to the difficulty, preferring the beat over what falls between beats and giving loud parts more than quiet ones. Which object you get follows the pitch of the sound, so similar sounds tend to ask for the same key, and a bar that sounds like an earlier one gets the same pattern.
+2. **Charting.** Onsets are snapped to the beat grid (sixteenths, or triplets for swing). Each bar gets a number of notes from the difficulty and how intense the bar is, the strongest onsets winning with the downbeat counting most, and each kind of sound used in a bar counting a little less, so kick and snare take turns. What each note asks for follows the kind of sound: deep thumps are hopped, cracks batted, light sounds swatted.
 3. **Landscape.** The path's hills are the song's loudness over time, and the time of day follows the song's progress.
 4. **Timing.** Audio is fed from a callback that timestamps each buffer, and on Windows key presses are timestamped by a dedicated raw-input thread, so hits are judged against where the music actually is, not against the frame rate.
 5. **Drawing.** Everything is flat-shaded triangles lit on the CPU and drawn into a 360-line canvas that is scaled up by whole pixels.
@@ -260,7 +262,8 @@ The long version is in [docs/how-it-works.md](docs/how-it-works.md), and the sto
 
   | | |
   | --- | --- |
-  | Beat grid | the demo track's tempo is found as 123.8 beats a minute (it is 124), its beats 2.5 ms from the true grid on average, and every bar line in the right place; on five synthesized songs at 82, 97, 110 (swung), 140 and 174 beats a minute, the first four are found exactly and the last at half speed, 87; on Cozy 96 to 100% of the notes land on a beat; louder bars get 7 to 10 notes where quiet ones get 5 or 6; the analysis takes 5 ms longer |
+  | Beat grid | the demo track's tempo is found as 123.8 beats a minute (it is 124), its beats 2.5 ms from the true grid on average, and every bar line in the right place; on five synthesized songs at 82, 97, 110 (swung), 140 and 174 beats a minute, the first four are found exactly and the last at half speed, 87; the analysis takes 5 ms longer |
+  | Charts that follow the drums | the test songs record where every kick, snare and hi-hat is. Before this round each sound was spread almost evenly over the keys (a kick on Zoomies went to each of the four 23 to 26% of the time). Now kicks are hopped 72 to 100% of the time (the rest are moved off very fast repeats of one key, or are the phrase's bell), snares are batted 52 to 89% of the time (most of the rest land together with a kick), the same key twice in a row dropped from up to 92% to 8 to 37%, and every note sits on the grid, 2.2 to 2.4 ms from it on the demo track |
   | Timing and practice | the test opened the timing page with `T`, was offered the part that went worst, chose 75% and practised it twice (93% both times), paused, went back, and found the walk's results as they were and the playback speed back to normal; presses during slowed playback were measured 0.39 ms from when they were sent, on average |
   | The cat at home | `G` gave a treat (11 fish to 6), the cat walked to its bowl and ate, and `P` set it purring |
   | Postcards | a two-song walk earned seven stamps; the log lists the seconds spent in each place, by day and by night |
@@ -279,6 +282,7 @@ src/analysis.cpp      onset detection, chart generation, demo track
 src/sfx.cpp           synthesized sound effects
 src/platform_win.cpp  file and folder dialogs, raw keyboard input
 src/flac.cpp          FLAC decoding (dr_flac)
+src/strings_es.h      the Spanish text, looked up by the English wording
 build.bat, build.sh   Windows and Linux builds
 .github/workflows/    automatic builds and releases
 scripts/              dependency download

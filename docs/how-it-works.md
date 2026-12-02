@@ -32,17 +32,23 @@ The log compression makes peaks appear slightly before the centre of the analysi
 
 ### 4. Building the charts
 
-Each difficulty takes the strongest candidates first, skipping any that would land too close to one already taken, until it reaches its target density:
+Charts are built on the beat grid (section 4c) whenever the song has one.
 
-| Difficulty | Min gap | Target density |
-| --- | --- | --- |
-| Cozy | 0.42 s | 1.2 per second |
-| Playful | 0.24 s | 2.2 per second |
-| Zoomies | 0.13 s | 3.6 per second |
+**Placing notes.** Every onset is snapped to the nearest sixteenth of its beat, or to an eighth-note triplet when that is closer (swing), if it is within 9% of a beat (40 ms at most); onsets between grid lines are not part of the rhythm and are left out. The strongest onset wins each grid position. Cozy only uses beats (and off-beat eighths in slow songs), Playful eighths (and triplets, and sixteenths in slow songs), Zoomies everything.
 
-Notes are then spread over four lanes by pitch: the centroid's quartiles decide the lane, so similar sounds land together. The mapping is reshuffled every sixteen notes, and fast repeats of the same lane are nudged to a neighbour, to keep patterns moving. On the harder difficulties, the strongest accents with room around them become two notes at once.
+Each bar then gets a number of notes: 0.62, 1.05 or 1.75 per beat by difficulty, times 0.55 to 1.45 for how intense the bar is (its loudness ranked among the song's bars), never more than 1.6, 2.9 or 4.6 a second. The bar's grid positions are taken best first, scoring `strength^0.7` times a weight for where they sit (the downbeat 1.0, the other beats 0.84 to 0.88, off-beat eighths 0.62, triplets 0.55, sixteenths 0.42), keeping 0.3, 0.165 or 0.1 s between notes. Each kind of sound (below) already taken in the bar makes the next one of that kind count 0.62 times as much, which is what turns a bar of loud kicks and slightly quieter snares into kick, snare, kick, snare.
 
-The game maps lanes to actions per difficulty (`kLaneAction` in `main.cpp`) in a way that guarantees a double always pairs something on the ground with something in the air.
+**Which action.** At each note the three bands' rise is compared with what is typical for an onset in this song (the median over all onsets):
+
+- a **thump** has strong lows, well above its mids (kick drum, deep bass): a log to **hop**;
+- a **crack** has strong mids, at least 60% of its lows (snare, clap, a struck chord; a snare on top of a kick counts as a crack): yarn to **bat**;
+- anything else is **light** (hi-hats, soft notes): a butterfly to **swat** on Playful and Zoomies, and on Cozy whichever of the two it is nearer.
+
+So the same sound always asks for the same action, and a song's patterns become patterns on the keys. On Zoomies the first beat of each four-bar phrase gets a **bell**: alongside the hop when it is a thump, instead of the note otherwise. The same key twice faster than 0.42, 0.21 or 0.135 s moves the second note to the sound's next-best action. A few strong beats where a thump and something light land together (up to 4% of the notes on Playful and 10% on Zoomies) become two at once, a log and a butterfly, always something on the ground with something in the air.
+
+Lanes in the chart are the actions themselves; `kLaneAction` in `main.cpp` maps them through unchanged for the actions each difficulty uses. Songs with no steady beat fall back to the old way of picking notes (strongest onsets first, with a minimum gap and a density per second), but their actions are given the same way.
+
+**Measured.** The test songs are synthesized with a record of every drum hit, and `--analyze song --dump notes.tsv` writes the charts for comparing. Before this was rewritten, notes were spread over the lanes by the pitch of the sound and the mapping was reshuffled every phrase: a kick on Zoomies went to each of the four keys about a quarter of the time. Now kicks are hopped 72 to 100% of the time and snares batted 52 to 89%.
 
 ### 4b. Long notes and breathers
 
@@ -64,9 +70,7 @@ Before the charts are built the analysis looks for the pulse. The three bands' f
 - **Bars.** A coarse twelve-band spectrum is kept for every frame. The first beat of a bar is the one of four phases where the harmony changes most from the beat before, plus a little for the bass.
 - **Sections and repeats.** Each bar gets its loudness, ranked against the other bars, and a fingerprint: how much each band rose at each of its sixteen sixteenths. A bar whose fingerprint is within 0.92 (cosine) of one of the sixteen before it, at a similar loudness, repeats it.
 
-The charts then use the grid three ways. Onsets compete on their strength times a weight for where they sit (on the beat 1.3, the first beat of a bar 1.45, an off-beat eighth 1.05, sixteenths less, and between grid lines less again, especially on Cozy) times one for the bar's loudness (0.7 to 1.3), so choruses get more notes than verses. The pitch-to-lane mapping changes every four bars instead of every sixteen notes. And a bar that repeats an earlier one takes that bar's lanes in the same sixteenths: unchanged within a phrase, moved over by one lane per phrase after that, so the rhythm comes back without one pattern tilting the whole song towards some keys.
-
-Note times are still the detected onsets, not grid positions, because the onset is what is heard; the grid only decides which onsets become notes. The tempo found is shown on the song screen. Octave mistakes are possible: in the tests a 174 beats-a-minute song was tracked at 87.
+The charts are built on this grid (section 4). Note times are the grid positions, which on the demo track are 2.2 to 2.4 ms from the true ones. The tempo found is shown on the song screen, the cat's steps follow it (one step a beat, two in slow songs), the beat pulse that makes the scenery bounce gets a nudge on every beat, and faint lines across the path cross the spot of light on each beat, brighter at bar lines. Octave mistakes are possible: in the tests a 174 beats-a-minute song was tracked at 87. Bar repeats are still found and reported; with actions following the kind of sound, a repeated bar comes out the same on its own.
 
 ### 5. The landscape
 
@@ -130,6 +134,8 @@ Screen-space effects are drawn after the 3D pass: streaks radiating from the pro
 
 ## The cat
 
+**Answering things.** Each action has its own short animation (0.3 to 0.42 s) built from a few numbers: lift, pitch, a lunge forward, squash and stretch, which paw swipes, how far the legs reach, where the head looks, a flick of the tail. They all reach their pose within 12 to 15% of their length, so the strike happens a few hundredths of a second after the key, at the moment the thing is judged; the pose is held briefly and released with a small dip past rest. A hop springs off with the hind legs, stays up while the log passes underneath and lands with a squash; batting lunges low with one paw, the paws taking turns; a swat is a little leap with a paw thrown up at the butterfly; ringing stands up with both paws reaching. When a hop and another action come together, the cat does the other one in the air. The swiping paw's path, from where it was to where it is, is drawn as a fading white arc.
+
 All seven cats are the same skeleton built by `BuildCat` from a small description: a coat pattern (solid, tabby, tuxedo, calico, point), six colours and three proportions. The shapes are rebuilt when the player picks another cat; nothing is stored per cat.
 
 Body, head, legs and tail are lofts: a row of elliptical rings skinned into a closed surface. A colour callback decides each quad from its position along the loft and how high on the ring it sits, which is enough to express every coat: tabby stripes are alternate spans on the upper faces, a tuxedo is the underside and the front of the chest, calico patches come from a hash of the quad, and siamese points are the last spans of the head plus the legs and tail.
@@ -189,6 +195,10 @@ The fifteen places are fifteen bits, and each has three stamps, so the album is 
 
 The pictures are not drawn by hand. When the album opens, the world renderer is pointed at each place in turn (the menu's slow walk visits them in a fixed order, so there is a spot for every place), by day and by night, into thirty small render textures. That takes a fraction of a second once, and the cards are always pictures of the places as they really look.
 
+## Languages
+
+Every piece of text on screen goes through `L()`, which looks the English wording up in a table and returns the translation, or the English when there is none. `Text()` and `Button()` call it themselves, so plain strings need nothing; patterns for `TextFormat` are passed through `L()` first, with the same `%` placeholders in the same order. The Spanish table is `src/strings_es.h`; a build without that file is simply English only and does not offer the choice. raylib's built-in font covers Latin-1, so accents and the Spanish punctuation marks need no extra font.
+
 ## Keys and accessibility
 
 The raw input thread recognises keys by scan code, the position of the key rather than the letter printed on it, and the four lane scan codes can now be changed; the game keeps a table of the keys an action may take with the scan code of each, named as on a US keyboard, which is how raylib names them too. P, Esc and Enter are left out so they always pause and work menus, and the arrow keys always play as well.
@@ -237,7 +247,7 @@ Two command-line modes exist for automated checks:
 - `oniria.exe --sfx-dump folder` writes each sound effect as its own WAV, for measuring them.
 - `oniria.exe --robot log.txt --calibrate` runs the calibration screen and taps along 45 ms late on purpose; `--robot log.txt --lesson` takes the guided walk, ignoring its first part once; `--day n` pretends it is day `n` for the daily goals.
 - More `--shot` views: `calibrate` (with `--tab 0..2` for the phase), `tutorial`, `home` (with `--home 1232103` for what is placed, `--home-tab`, `--home-sel`, and `--doing n` for what the cat is doing), `timing` and `practice` (with `--human` for a simulated player who is a little late and a little loose), `album` (with `--cards` for the stamps), and `--today` for a half-finished day on the menu, `--queue n` for a long walk queued on the shelf, `--contrast`.
-- `oniria.exe --analyze song.mp3 [--verbose]` prints the tempo, bars, repeats and charts found in any file, and `--verbose` every bar with its loudness and notes. `--selftest --verbose` does the same for the demo track's beats.
+- `oniria.exe --analyze song.mp3 [--verbose] [--dump notes.tsv]` prints the tempo, bars, repeats and charts found in any file (`demo` for the built-in track); `--verbose` adds every bar with its loudness and notes, and `--dump` writes every note (difficulty, time, action, hold) for comparing with known drum hits. `--selftest --verbose` does the same for the demo track's beats.
 - `oniria.exe --list-folder folder` lists the songs **+ Add a folder** would find.
 - `oniria.exe --robot log.txt --practice` practises the part that went worst twice at 75% after the walk; `--layout 0..2` and `--no-chords` play with other keys and without chords; several song files make the test a long walk.
 - `oniria.exe --robot log.txt [--diff 0..2] [song file]` is the end-to-end test. The game runs for real, with its window, its audio thread and its raw input thread, but with the master volume at zero. A second thread waits for the song screen, presses Enter, and then presses D F J K through `SendInput` at the times the chart asks for, deliberately a little early or late on some notes and skipping every twenty-fifth; a third of the way in it pauses with Esc and resumes with Enter. Keys are only sent while the game window is in front, so they cannot land in another program. When the song ends the game writes what it measured: for each note the timing that was meant, when the key was really sent and what the game measured; then totals for input, audio, clock drift, frame times, camera travel, what the walk paid and what was saved. After the song it goes back to the menu, opens the wardrobe, moves down to the first hat for sale, checks that the model is trying it on, buys it with Enter if there are fish enough, and logs the fish and what is owned before and after. It does not write the settings file.

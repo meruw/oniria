@@ -2,6 +2,16 @@
 
 Newest entries first.
 
+## 2026-12-02: making it feel like a rhythm game
+
+Played, the game did not feel like a rhythm game. Measuring why gave four reasons. The cat's actions peaked halfway through their animation, 140 to 200 ms after the key, so every hit looked late and floaty. Which key a note asked for came from the pitch of the sound and was reshuffled every phrase, so the same kick drum asked for a different key from one bar to the next. Note density was set per second, unrelated to the tempo. And the cat's steps had nothing to do with the beat.
+
+To measure charts rather than guess, the test songs now record where every kick, snare and hi-hat is. Before the rewrite, a kick on Zoomies went to each of the four keys 23 to 26% of the time: random. The charts are now built on the beat grid, bar by bar, and the action follows the kind of sound: thumps are hopped, cracks batted, light sounds swatted, with a bell opening each phrase on Zoomies. Kicks are now hopped 72 to 100% of the time and snares batted 52 to 89%. The first version made almost everything a hop, because kicks are the loudest onsets and nothing made room for the snare; letting each kind of sound count for less once it has been used in a bar turned four kicks into kick, snare, kick, snare, and the same key twice in a row fell from up to 92% to 8 to 37%. The first sound classes also called a hi-hat that played over a bass note a thump; looking at the measured band levels note by note showed the hi-hats in the test songs were quieter than the melody under them, so the classes now go by strong lows, strong mids, or neither.
+
+The animations were rebuilt to strike at once and then settle: a hop that kicks off and lands with a squash, a low swipe with alternating paws, a leap at the butterfly, standing up for the bell, a bright arc behind the swiping paw. The cat now steps on the beat, and faint lines on the path cross the hit spot on each beat.
+
+**Not verified:** how this feels to a person, and how the sound classes do on real recordings, where everything is mixed together.
+
 ## 2026-12-01: six more
 
 **A beat grid.** Charts came from onsets alone, so they followed the sound but not the music's pulse. The analysis now tracks beats (a tempo from autocorrelation, then dynamic programming over the onset envelope), finds the first beat of each bar from where the harmony changes, ranks bars by loudness and recognises bars that come back. Charts prefer notes on the beat, give choruses more notes than verses, and repeat a bar's pattern when the music repeats it. On the demo track the tempo is found to within 0.2 beats a minute and every bar line lands right; on synthesized songs at five tempos four were found exactly and a 174 one at half speed. The first attempt put a beat on the very first frame, where the whole spectrum appears at once; the first frames are now left out. The first version of the repeats copied one bar's pattern across the whole song and tilted Cozy towards one key; now the pattern moves over by a lane each phrase.
