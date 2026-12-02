@@ -67,7 +67,7 @@ static const KeyInfo* FindKey(int key)
 }
 // Ready-made layouts: both hands, the left hand alone, the right hand alone.
 static const int kLayouts[3][4] = { { KEY_D, KEY_F, KEY_J, KEY_K }, { KEY_A, KEY_S, KEY_D, KEY_F }, { KEY_J, KEY_K, KEY_L, KEY_SEMICOLON } };
-static const float kActionTime[ACT_COUNT + 1] = { 0.40f, 0.28f, 0.34f, 0.38f, 0.35f };
+static const float kActionTime[ACT_COUNT + 1] = { 0.42f, 0.30f, 0.36f, 0.40f, 0.35f };
 
 // Easier difficulties use fewer actions. Chart lanes map onto them so that a
 // chord always pairs something on the ground with something in the air.
@@ -600,7 +600,20 @@ static float gJudgeAge = 9.0f, gComboPop = 0.0f;
 static int   gCatAction = -1;
 static float gCatActionAge = 9.0f;
 
-static void CatDo(int action) { gCatAction = action; gCatActionAge = 0.0f; }
+static bool  gPawNear = true;   // which front paw swipes next: they take turns
+static bool  gHopToo = false;   // two at once with a hop: the cat jumps while doing the other thing
+static void CatDo(int action)
+{
+    if (action == ACT_BAT || action == ACT_SWAT) gPawNear = !gPawNear;
+    gHopToo = action != ACT_HOP && action != ACT_STUMBLE && gCatAction == ACT_HOP && gCatActionAge < 0.03f;
+    gCatAction = action;
+    gCatActionAge = 0.0f;
+}
+
+// The swipe of a paw leaves a short bright arc behind it for a moment.
+struct Swoosh { Vector3 inner[10], outer[10]; int count = 0; float alpha = 0.0f; };
+static Swoosh gSwoosh;
+static double gSongNow = 0.0;   // song time of the frame being drawn
 
 // End-to-end test (--robot): a thread presses real keys, the game logs what it measured.
 static FILE* gLog = nullptr;
@@ -3048,6 +3061,7 @@ static void UpdatePlaying(double t)
 // ---------------------------------------------------------------------------
 
 static float RoomMood();
+static double BeatPos(double t);
 
 static void UpdateScene(float dt, double t)
 {
@@ -3081,6 +3095,17 @@ static void UpdateScene(float dt, double t)
     follow(s.mid, mid, 20.0f, 6.0f);
     follow(s.high, high, 25.0f, 9.0f);
     s.beat = std::max(s.beat * expf(-dt * 6.0f), pulse);
+    {   // and every beat of the grid gives it a nudge, the first of a bar a stronger one
+        static double lastBeat = -1.0;
+        const double beat = gState == ST_PLAYING ? BeatPos(t) : -1.0;
+        if (beat >= 0.0 && lastBeat >= 0.0 && floor(beat) > floor(lastBeat) && beat - lastBeat < 1.0) {
+            const auto& bars = gSong.bars;
+            const double at = gSong.beats[(size_t)std::min(floor(beat), (double)gSong.beats.size() - 1)];
+            const bool downbeat = std::binary_search(bars.begin(), bars.end(), at);
+            s.beat = std::max(s.beat, downbeat ? 1.0f : 0.7f);
+        }
+        lastBeat = beat;
+    }
 
     const bool frozen = gState == ST_PAUSED || gState == ST_COUNTDOWN;
     if (!frozen) s.time += dt;
@@ -3786,11 +3811,28 @@ struct CatPose {
 
 static void DrawCatPose(const CatPose& p);
 
+// Where the song is in beats (beat 3.5 is halfway between the fourth and
+// fifth), or a negative number when there is no beat grid or no song.
+static double BeatPos(double t)
+{
+    const std::vector<double>& b = gSong.beats;
+    if (b.size() < 8 || !PathFollowsSong()) return -1.0;
+    const auto it = std::upper_bound(b.begin(), b.end(), t);
+    if (it == b.begin()) return (t - b[0]) / (b[1] - b[0]);
+    if (it == b.end()) return (double)(b.size() - 1) + (t - b.back()) / (b.back() - b[b.size() - 2]);
+    const size_t i = (size_t)(it - b.begin()) - 1;
+    return (double)i + (t - b[i]) / (b[i + 1] - b[i]);
+}
+
 static void DrawCat(float x, bool walking)
 {
     CatPose p;
     p.at = Vector3{ x, PathHeight(x), 0.0f };
     p.step = x * 3.0f;   // short legs take quick little steps
+    // With a beat to follow, the cat's paws land in time with it: one step a beat,
+    // or two for slow songs.
+    const double beat = BeatPos(gSongNow);
+    if (beat >= 0.0) p.step = (float)(kPi * beat * (gSong.bpm < 105.0 ? 2.0 : 1.0));
     p.slope = atanf((PathHeight(x + 0.4f) - PathHeight(x - 0.4f)) / 0.8f);
     p.walking = walking;
     DrawCatPose(p);
@@ -3803,13 +3845,61 @@ static void DrawCatPose(const CatPose& p)
     const bool walking = p.walking;
     const float u = gCatAction >= 0 ? gCatActionAge / kActionTime[gCatAction] : 1.0f;
     const float arc = u < 1.0f ? sinf(kPi * u) : 0.0f;
+    // Hits are snappy: the pose is reached within a few hundredths of a second
+    // of the key press, which is the moment the thing is hit, held for a
+    // moment, then let go with a little dip past rest. Nothing waits on a wind-up.
+    auto strike = [](float v, float attack, float hold) {
+        if (v >= 1.0f) return 0.0f;
+        if (v < attack) { const float k = 1.0f - v / attack; return 1.0f - k * k * k; }
+        if (v < hold) return 1.0f;
+        const float k = (v - hold) / (1.0f - hold);
+        return 1.0f - k * k * (3.0f - 2.0f * k) - 0.12f * sinf(kPi * k) * k;
+    };
     float lift = 0, pitch = 0, roll = 0, frontLegs = 0, paw = 0, tuck = 0;
+    float lunge = 0, stretch = 0, hindPush = 0, reach = 0, headTurn = 0, tailFlick = 0, otherPaw = 0;
     if (u < 1.0f) switch (gCatAction) {
-        case ACT_HOP:     lift = 1.0f * 4 * u * (1 - u); pitch = 0.3f * cosf(kPi * u); tuck = arc; break;
-        case ACT_BAT:     lift = 0.12f * arc; pitch = -0.32f * arc; frontLegs = 0.9f * arc; break;
-        case ACT_SWAT:    lift = 0.5f * arc; pitch = 0.45f * arc; paw = 2.0f * arc; break;
-        case ACT_RING:    lift = 0.22f * arc; pitch = 0.95f * arc; frontLegs = 1.6f * arc; break;
+        case ACT_HOP: {
+            // Spring off at once, stay up while the log passes underneath, land with a squash.
+            const float air = std::clamp(u / 0.82f, 0.0f, 1.0f);
+            lift = 1.05f * 4.0f * air * (1.0f - air);
+            pitch = air < 1.0f ? 0.38f * cosf(kPi * air) : 0.0f;
+            tuck = sinf(kPi * air);
+            hindPush = 1.0f - std::clamp(u / 0.25f, 0.0f, 1.0f);   // the hind legs kick back as it takes off
+            stretch = u < 0.3f ? 0.14f * sinf(kPi * u / 0.3f) : u > 0.82f ? -0.2f * sinf(kPi * (u - 0.82f) / 0.18f) : 0.0f;
+            tailFlick = 0.6f * sinf(kPi * air);
+            break;
+        }
+        case ACT_BAT: {
+            // A quick low swipe with one paw, the body lunging after it.
+            const float k = strike(u, 0.12f, 0.36f);
+            lunge = 0.16f * k; pitch = -0.34f * k; lift = 0.04f * k;
+            paw = 1.9f * k; otherPaw = -0.35f * k; reach = 0.5f * k;
+            stretch = -0.06f * k; headTurn = 0.55f * k; tailFlick = 0.5f * k;
+            break;
+        }
+        case ACT_SWAT: {
+            // A little leap with a paw thrown up and across at the butterfly.
+            const float k = strike(u, 0.14f, 0.4f);
+            lift = 0.52f * k; pitch = 0.62f * k; lunge = 0.06f * k;
+            paw = 2.5f * k + 0.5f * std::max(0.0f, sinf(kPi * std::clamp((u - 0.1f) / 0.5f, 0.0f, 1.0f)));
+            otherPaw = 0.6f * k; reach = 0.4f * k;
+            stretch = 0.1f * k; headTurn = 0.4f * k; tailFlick = 0.7f * k;
+            break;
+        }
+        case ACT_RING: {
+            // Up on the hind legs, both paws reaching for the bell, with a little shake.
+            const float k = strike(u, 0.15f, 0.5f);
+            pitch = 1.12f * k; lift = 0.2f * k;
+            frontLegs = 2.1f * k + 0.25f * sinf(u * kPi * 7.0f) * k;
+            stretch = 0.12f * k; headTurn = 0.3f * k; tailFlick = 0.4f * k;
+            break;
+        }
         case ACT_STUMBLE: roll = 0.35f * sinf(u * kPi * 4) * (1 - u); pitch = -0.15f * arc; break;
+    }
+    if (gHopToo && gCatAction >= 0) {   // and in the air at the same time, clearing the log
+        const float air = std::clamp(gCatActionAge / kActionTime[ACT_HOP] / 0.82f, 0.0f, 1.0f);
+        lift = std::max(lift, 1.05f * 4.0f * air * (1.0f - air));
+        hindPush = std::max(hindPush, 1.0f - std::clamp(gCatActionAge / kActionTime[ACT_HOP] / 0.25f, 0.0f, 1.0f));
     }
     const float phase = p.step;
     const bool stepping = walking && lift < 0.05f;
@@ -3828,7 +3918,9 @@ static void DrawCatPose(const CatPose& p)
     root = MatrixMultiply(root, MatrixRotateX(roll));
     root = MatrixMultiply(root, MatrixRotateZ(pitch + slope * 0.7f));
     root = MatrixMultiply(root, MatrixTranslate(hips.x, hips.y, 0.0f));
-    root = MatrixMultiply(root, MatrixScale(kCatSize, kCatSize * (1.0f + 0.1f * gJoyKick), kCatSize));
+    const float sy = 1.0f + 0.1f * gJoyKick + stretch, sxz = 1.0f - 0.5f * stretch;   // squash and stretch keep the volume
+    root = MatrixMultiply(root, MatrixScale(kCatSize * sxz, kCatSize * sy, kCatSize * sxz));
+    root = MatrixMultiply(root, MatrixTranslate(lunge, 0.0f, 0.0f));
     root = MatrixMultiply(root, MatrixRotateY(p.yaw));
     root = MatrixMultiply(root, MatrixTranslate(p.at.x, ground + lift + bob, p.at.z));
 
@@ -3852,7 +3944,7 @@ static void DrawCatPose(const CatPose& p)
     // The head is big, stays roughly level, is turned a little towards the camera, and nods along when happy.
     Matrix head = MatrixScale(1.22f, 1.22f, 1.22f);
     head = MatrixMultiply(head, MatrixRotateX(0.05f * sinf(gScene.time * 0.9f)));   // a slow curious tilt
-    head = MatrixMultiply(head, MatrixRotateY(p.headYaw));                           // three-quarter view: both eyes show
+    head = MatrixMultiply(head, MatrixRotateY(p.headYaw + (-0.15f - p.headYaw) * headTurn));   // three-quarter view, turning to look at what it hits
     head = MatrixMultiply(head, MatrixRotateZ(-pitch * 0.55f + 0.05f * sinf(gScene.time * 1.3f) + 0.09f * joy * sinf(gScene.wag * 1.5f) + 0.45f * p.look -
                                               0.35f * p.sleep - (0.35f + 0.08f * sinf(gScene.time * 9.0f)) * p.eat));
     head = MatrixMultiply(head, MatrixTranslate(0.33f + 0.06f * p.eat, 0.76f + 0.02f * sinf(phase * 2) - 0.16f * p.sleep - 0.2f * p.eat, 0.04f));
@@ -3875,25 +3967,41 @@ static void DrawCatPose(const CatPose& p)
         const float sitting = p.sit * (1.0f - p.sleep);
         if (front) upper -= 0.36f * sitting;                                     // front legs stay upright under the raised chest
         else { upper += 1.25f * sitting; lower -= 1.7f * sitting; }              // hind legs fold forward under the hips
+        const bool swinging = nearSide == gPawNear;   // the paws take turns swiping
         if (front) {
-            upper += frontLegs + tuck + (nearSide ? paw : 0.0f);
-            lower -= 0.8f * tuck + 0.3f * frontLegs + (nearSide ? 0.25f * paw : 0.0f);
+            upper += frontLegs + tuck + (swinging ? paw : otherPaw);
+            lower -= 0.8f * tuck + 0.3f * frontLegs + (swinging ? 0.1f * paw - reach : 0.0f);
         } else {
-            upper -= tuck * 0.9f;
-            lower += 0.3f * tuck;
+            upper -= tuck * 0.9f + 0.9f * hindPush;
+            lower += 0.3f * tuck + 0.5f * hindPush;
         }
         const Vector3 hip = front ? Vector3{ 0.22f, 0.30f, nearSide ? 0.14f : -0.14f } : Vector3{ -0.24f, 0.31f, nearSide ? 0.16f : -0.16f };
         const Matrix thigh = MatrixMultiply(MatrixRotateZ(upper), MatrixTranslate(hip.x, hip.y, hip.z));
         const Matrix shin = MatrixMultiply(MatrixMultiply(MatrixRotateZ(lower), MatrixTranslate(0, -0.13f, 0)), thigh);
         DrawShape(sCatThigh[front ? 0 : 1], MatrixMultiply(thigh, root), plain, lift2);
         DrawShape(sCatShin[front ? 0 : 1], MatrixMultiply(shin, root), plain, lift2);
+        // The swiping paw's arc, trailing just behind it, for the translucent pass.
+        if (front && swinging && (gCatAction == ACT_BAT || gCatAction == ACT_SWAT) && u < 0.5f && PathFollowsSong()) {
+            const float to = upper, from = std::max(-0.3f, to - 1.6f);
+            gSwoosh.count = 0;
+            gSwoosh.alpha = 0.8f * (1.0f - u / 0.5f);
+            if (to - from > 0.3f) {
+                for (int k = 0; k < 10; k++) {
+                    const float a = from + (to - from) * k / 9.0f;
+                    const Vector3 dir = { sinf(a), -cosf(a), 0.0f };
+                    gSwoosh.inner[k] = Vector3Transform(Vector3Add(hip, Vector3Scale(dir, 0.22f)), root);
+                    gSwoosh.outer[k] = Vector3Transform(Vector3Add(hip, Vector3Scale(dir, 0.5f)), root);
+                }
+                gSwoosh.count = 10;
+            }
+        }
     }
 
     // The tail goes up and wags faster with the mood; the wave travels from base to tip.
     // Sitting, it lies along the floor; asleep, it curls round towards the front.
     const float amp = (0.12f + 0.14f * joy) * (1.0f - 0.8f * p.sleep);
     const float rest = std::max(p.sit, p.sleep);
-    Matrix seg = MatrixMultiply(MatrixRotateZ(0.95f - 0.4f * joy + 1.1f * rest + amp * sinf(gScene.wag) + 0.1f * gScene.beat), MatrixTranslate(-0.40f, 0.50f, 0));
+    Matrix seg = MatrixMultiply(MatrixRotateZ(0.95f - 0.4f * joy + 1.1f * rest - 0.5f * tailFlick + amp * sinf(gScene.wag) + 0.1f * gScene.beat), MatrixTranslate(-0.40f, 0.50f, 0));
     for (int i = 0; i < 5; i++) {
         if (i > 0) seg = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixRotateZ(-0.28f - 0.12f * rest + amp * sinf(gScene.wag - i * 0.7f)), MatrixRotateX(-0.45f * p.sleep)),
                                                        MatrixTranslate(0, 0.18f, 0)), seg);
@@ -3983,6 +4091,37 @@ static void DrawSparksAndShadows()
     const float catX = gScene.worldX;
     DrawShape(sShadow, Place(Vector3{ catX, PathHeight(catX) + 0.03f, 0 }, 0.7f), shade, 1.0f, 0.28f);
 
+    // A faint line across the path for every beat, a brighter one for each bar:
+    // they pass the spot of light exactly on the beat.
+    if (PathFollowsSong() && gSong.beats.size() >= 8) {
+        const Vector3 cream = { 1.0f, 0.97f, 0.88f };
+        const float far = gViewCentre + gViewHalf + 2.0f, hit = catX + kReach;
+        const auto& beats = gSong.beats;
+        auto first = std::lower_bound(beats.begin(), beats.end(), (hit - 1.5f - kReach) / gScroll);
+        for (auto it = first; it != beats.end(); ++it) {
+            const float x = (float)*it * gScroll + kReach;
+            if (x > far) break;
+            const bool bar = std::binary_search(gSong.bars.begin(), gSong.bars.end(), *it);
+            const float w = bar ? 0.07f : 0.035f;
+            const float fadeIn = std::clamp((far - x) / 4.0f, 0.0f, 1.0f), past = std::clamp(1.0f - (hit - x) / 1.2f, 0.0f, 1.0f);
+            const float near = std::max(0.0f, 1.0f - fabsf(x - hit) * 2.0f);
+            const float alpha = (bar ? 0.32f : 0.16f) * fadeIn * past + 0.35f * near;
+            if (alpha < 0.02f) continue;
+            const float y0 = PathHeight(x - w) + 0.03f, y1 = PathHeight(x + w) + 0.03f;
+            const Vector3 a = { x - w, y0, -0.9f }, b = { x - w, y0, 0.9f }, c = { x + w, y1, 0.9f }, d = { x + w, y1, -0.9f };
+            EmitTri(a, b, c, cream, 1.0f, alpha);
+            EmitTri(a, c, d, cream, 1.0f, alpha);
+        }
+    }
+    if (gSwoosh.count > 1 && gSwoosh.alpha > 0.02f) {
+        const Vector3 white = { 1.0f, 1.0f, 1.0f };
+        for (int k = 0; k + 1 < gSwoosh.count; k++) {
+            const float a = gSwoosh.alpha * (0.2f + 0.8f * k / (gSwoosh.count - 1));   // brightest at the paw
+            EmitTri(gSwoosh.inner[k], gSwoosh.outer[k], gSwoosh.outer[k + 1], white, 1.0f, a);
+            EmitTri(gSwoosh.inner[k], gSwoosh.outer[k + 1], gSwoosh.inner[k + 1], white, 1.0f, a);
+        }
+    }
+    gSwoosh.count = 0;
     // A soft spot of light on the path marks where things should be answered.
     if (PathFollowsSong()) {
         const float px = catX + kReach;
@@ -4136,6 +4275,7 @@ static void DrawHitOverlay()
 
 static void RenderWorld(double t)
 {
+    gSongNow = t;
     const Scene& s = gScene;
     gPalette = PaletteAt(s.day);
     gHaloCount = 0;
@@ -6427,11 +6567,19 @@ static bool gVerbose = false;   // --verbose: the self-test and --analyze print 
 
 // Decodes a file and prints what the analysis found, for checking the beat
 // grid and the charts on music other than the demo track.
+static const char* gDumpCharts = nullptr;   // --dump <file>: --analyze also writes every note, for checking charts against known drum hits
+
 static int AnalyzeFile(const char* path)
 {
     Wave wave;
     std::string error;
-    if (!DecodeAudio(path, wave, error)) { printf("%s: %s\n", path, error.c_str()); return 1; }
+    std::vector<int16_t> demo;
+    if (!strcmp(path, "demo")) {   // the built-in track
+        int rate = 0;
+        SynthDemoTrack(demo, rate);
+        wave = Wave{ (unsigned int)(demo.size() / 2), (unsigned int)rate, 16, 2, MemAlloc((unsigned int)(demo.size() * sizeof(int16_t))) };
+        memcpy(wave.data, demo.data(), demo.size() * sizeof(int16_t));
+    } else if (!DecodeAudio(path, wave, error)) { printf("%s: %s\n", path, error.c_str()); return 1; }
     SongAnalysis song;
     const double start = NowSeconds();
     const bool ok = AnalyzeSong((const int16_t*)wave.data, wave.frameCount, 2, (int)wave.sampleRate, song);
@@ -6459,6 +6607,16 @@ static int AnalyzeFile(const char* path)
         }
         printf("%-8s %4d notes (%.2f/s), %d long, lanes %d/%d/%d/%d, %d%% on a beat\n", kDiffName[d], (int)c.time.size(),
                c.time.size() / song.duration, holds, lanes[0], lanes[1], lanes[2], lanes[3], (int)(100.0 * onBeat / std::max<size_t>(1, c.time.size())));
+    }
+    if (gDumpCharts) {
+        if (FILE* f = fopen(gDumpCharts, "w")) {
+            for (int d = 0; d < DIFF_COUNT; d++)
+                for (size_t i = 0; i < song.charts[d].time.size(); i++)
+                    fprintf(f, "%d\t%.4f\t%d\t%.3f\n", d, song.charts[d].time[i], kLaneAction[d][song.charts[d].lane[i]], song.charts[d].hold[i]);
+            for (double b : song.beats) fprintf(f, "beat\t%.4f\n", b);
+            for (double b : song.bars) fprintf(f, "bar\t%.4f\n", b);
+            fclose(f);
+        }
     }
     if (gVerbose) {
         for (size_t i = 0; i < song.bars.size(); i++) {
@@ -6549,7 +6707,8 @@ int main(int argc, char** argv)
 
     // <audio file> [more files]       start with that song loaded; several make a long walk
     // --selftest [--verbose]          analysis and sound check, no window
-    // --analyze <file> [--verbose]    prints the tempo, bars and charts found in a song
+    // --analyze <file> [--verbose] [--dump notes.tsv]
+    //                                 prints the tempo, bars and charts found in a song; --dump writes every note (difficulty, time, action, hold)
     // --list-folder <folder>          lists the songs "Add a folder" would find there
     // --sfx-demo <wav>                writes a short audition of the sound effects
     // --shot <png> [--view menu|ready|play|pause|results|wardrobe|settings] [--at <seconds>] [--size WxH]
@@ -6576,7 +6735,10 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--selftest")) { for (int j = i + 1; j < argc; j++) if (!strcmp(argv[j], "--verbose")) gVerbose = true; return SelfTest(); }
         if (!strcmp(argv[i], "--analyze") && i + 1 < argc) {
-            for (int j = i + 2; j < argc; j++) if (!strcmp(argv[j], "--verbose")) gVerbose = true;
+            for (int j = i + 2; j < argc; j++) {
+                if (!strcmp(argv[j], "--verbose")) gVerbose = true;
+                if (!strcmp(argv[j], "--dump") && j + 1 < argc) gDumpCharts = argv[j + 1];
+            }
             SetTraceLogLevel(LOG_WARNING);
             return AnalyzeFile(argv[i + 1]);
         }
