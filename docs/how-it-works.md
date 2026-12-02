@@ -54,6 +54,20 @@ Then it looks for stretches of 45 seconds without a two-second gap, and opens on
 
 In the game every long note is yarn, whatever lane it came from, so there is only ever one at a time and it is always the same key. Holding pays a few points every 150 ms and a bonus at the end; releasing early just stops the points. There is deliberately no way to fail one.
 
+### 4c. The beat grid
+
+Before the charts are built the analysis looks for the pulse. The three bands' flux, each divided by its own average, is summed into one onset envelope, its slow trend removed and its spread normalised.
+
+- **Tempo.** The envelope's autocorrelation is computed for every lag between 55 and 200 beats a minute, with half of the value at twice the lag added (a real beat repeats), under a broad preference for tempos near 120. The best lag is refined between frames with a parabola.
+- **Beats.** Dynamic programming after Ellis (2007): every frame gets the best score of a sequence of beats ending there, where each beat adds the onset strength at it and pays for straying from the tempo (`100 x log(gap / period)^2`). Following the best sequence back from the end gives the beats. Beats in quiet lead-ins and tails are dropped.
+- **Confidence.** The onset strength at the beats against the song as a whole, and how many gaps stay within 10% of the period. Music without a steady pulse falls below the threshold and simply gets no grid; the charts then work from onsets alone, as before.
+- **Bars.** A coarse twelve-band spectrum is kept for every frame. The first beat of a bar is the one of four phases where the harmony changes most from the beat before, plus a little for the bass.
+- **Sections and repeats.** Each bar gets its loudness, ranked against the other bars, and a fingerprint: how much each band rose at each of its sixteen sixteenths. A bar whose fingerprint is within 0.92 (cosine) of one of the sixteen before it, at a similar loudness, repeats it.
+
+The charts then use the grid three ways. Onsets compete on their strength times a weight for where they sit (on the beat 1.3, the first beat of a bar 1.45, an off-beat eighth 1.05, sixteenths less, and between grid lines less again, especially on Cozy) times one for the bar's loudness (0.7 to 1.3), so choruses get more notes than verses. The pitch-to-lane mapping changes every four bars instead of every sixteen notes. And a bar that repeats an earlier one takes that bar's lanes in the same sixteenths: unchanged within a phrase, moved over by one lane per phrase after that, so the rhythm comes back without one pattern tilting the whole song towards some keys.
+
+Note times are still the detected onsets, not grid positions, because the onset is what is heard; the grid only decides which onsets become notes. The tempo found is shown on the song screen. Octave mistakes are possible: in the tests a 174 beats-a-minute song was tracked at 87.
+
 ### 5. The landscape
 
 The path height is the song's loudness averaged over four-second windows, so quiet passages are valleys and loud ones are hilltops. The band loudness and the bass flux are also kept as envelopes, sampled every 8 ms, which the scene reads while playing: trees bop on the kick, stars and fireflies react to the highs.
@@ -106,7 +120,13 @@ Screen-space effects are drawn after the 3D pass: streaks radiating from the pro
 
 ## Song library
 
-`oniria.songs`, next to the executable, holds one tab-separated line per song: path, name, length, and best accuracy and score for each difficulty. A song moves to the top when it is loaded. Results are only recorded when a person played (not in watch mode). The built-in track has an entry too, under a placeholder key.
+`oniria.songs`, next to the executable, holds one tab-separated line per song: path, name, length, and best accuracy and score for each difficulty. A song moves to the top when it is loaded. Results are only recorded when a person played (not in watch mode). The built-in track has an entry too, under a placeholder key. The shelf keeps up to 400 songs.
+
+**Folders.** The chosen folder's path is kept in `oniria.folder`. At start and when a folder is chosen, it and the folders inside it (two levels, hidden ones skipped) are listed with wide-character file calls, so names in any language work, and songs not on the shelf yet are added at the end with no length; the length is filled in the first time a song is played.
+
+**Long walks.** Each queued song is decoded, brought to the first one's sample rate, and analysed on its own, since each has its own tempo. The audio is laid end to end in one buffer with 1.5 seconds of silence between songs, and the analyses are joined with their times shifted: the charts, the envelopes (padded to line up), the beats and bars, and the bar repeats (which only ever point inside their own song). To the rest of the game that is simply one long song. A walk stops at ten minutes, which keeps the decoded audio around 100 MB.
+
+**FLAC.** The prebuilt raylib leaves FLAC out, so `src/flac.cpp` decodes it with dr_flac, the same single-file decoder raylib uses when it is built with FLAC. Everything else goes through raylib.
 
 ## The cat
 
@@ -149,7 +169,31 @@ The three goals are a function of the date: the day number seeds a small generat
 
 ## The cat's room
 
-A fixed diorama: floorboards, three walls, a window whose glass is drawn in the colour of the sky outside, and one object for each of seven spots, all built from the same boxes, blobs, cones and beams as the rest of the world into a single shape that is rebuilt only when a choice changes. The cat is drawn with the same code as outdoors with the ground forced level. What is owned is one bit per choice, and what is placed is two bits per spot.
+A fixed diorama: floorboards, three walls, a window whose glass is drawn in the colour of the sky outside, and one object for each of seven spots, all built from the same boxes, blobs, cones and beams as the rest of the world into a single shape that is rebuilt only when a choice changes. What is owned is one bit per choice, and what is placed is two bits per spot.
+
+The cat in the room is drawn by the same function as outdoors, which now takes a pose: where on the floor, which way it faces, and how much it is sitting (hips down, chest up, hind legs folded under), lying down (everything lowered and tucked, eyes shut, tail curled round), looking up or eating. Its head turns towards the camera unless it is busy looking at something.
+
+What it does is a small state machine. Each activity has a spot and a facing that depend on what is placed (the nap height depends on the bed, playing needs a toy, sniffing needs a plant, sitting under the lamp needs the floor lamp). When one ends, the next is picked at random, weighted, from those the room allows, a little more often playing when the cat is happy. It walks there at a steady pace, turning as it goes, and goes round the bed, the toys and the plant through a point in the middle of the room when the straight line would pass through them. Petting and treats interrupt whatever it was doing. Its mood rises with play, treats and petting and drifts down slowly, and it drives the same happiness as on the path (tail, bounce, blush). The purr is synthesized like every other sound: low noise pulsing 26 times a second, breathing in and out.
+
+## Practice and the timing page
+
+Every hit keeps its timing error. The timing page plots them against the song and takes the median of the hits as the typical lateness; if it is more than 8 ms either way the page offers to shift the audio offset by that much (the median, so a few wild presses do not move it).
+
+The song is split into parts of eight bars, or about twenty seconds without a beat grid, and parts with few notes are joined to their neighbours. Practising a part plays the song from a little before it, with only that part's notes on the path; when it ends, its notes are reset and playback seeks back, as the guided walk does. The walk's own results are kept aside and put back afterwards.
+
+Slower practice changes the playback rate in the audio callback, which reads between samples (linear interpolation), so the music plays lower, like a slowed tape. The game clock knows the rate: song time is `(now - latency - base) x rate`, so presses, the drift correction and the judgement all stay in song time, and the judgement windows are effectively wider in real time.
+
+## Postcards
+
+The fifteen places are fifteen bits, and each has three stamps, so the album is 45 bits in `oniria.save`. While a walk is played the game adds up how long the cat spends in each place, and how long while it is night (the song's last stretch). At the end of a counted walk a place seen for four seconds gets its postcard, four seconds at night its night stamp, and a walk with no misses its no-miss stamp.
+
+The pictures are not drawn by hand. When the album opens, the world renderer is pointed at each place in turn (the menu's slow walk visits them in a fixed order, so there is a spot for every place), by day and by night, into thirty small render textures. That takes a fraction of a second once, and the cards are always pictures of the places as they really look.
+
+## Keys and accessibility
+
+The raw input thread recognises keys by scan code, the position of the key rather than the letter printed on it, and the four lane scan codes can now be changed; the game keeps a table of the keys an action may take with the scan code of each, named as on a US keyboard, which is how raylib names them too. P, Esc and Enter are left out so they always pause and work menus, and the arrow keys always play as well.
+
+With chords turned off, the game plays a copy of the chart without the second note of each pair. High contrast changes the lighting only for the ground and scenery (very low saturation, darker, a grey fog), puts a grey veil over the sky, lights the things on the path and the cat a little more strongly than usual, and draws a badge with the action's shape in dark ink above each thing still to be answered.
 
 ## Gamepad
 
@@ -192,6 +236,9 @@ Two command-line modes exist for automated checks:
 - `oniria.exe --sfx-demo out.wav` writes sixteen perfect hits in a row, a milestone and a miss, for listening to the sounds outside the game.
 - `oniria.exe --sfx-dump folder` writes each sound effect as its own WAV, for measuring them.
 - `oniria.exe --robot log.txt --calibrate` runs the calibration screen and taps along 45 ms late on purpose; `--robot log.txt --lesson` takes the guided walk, ignoring its first part once; `--day n` pretends it is day `n` for the daily goals.
-- More `--shot` views: `calibrate` (with `--tab 0..2` for the phase), `tutorial`, `home` (with `--home 1232103` for what is placed, `--home-tab`, `--home-sel`), and `--today` for a half-finished day on the menu.
+- More `--shot` views: `calibrate` (with `--tab 0..2` for the phase), `tutorial`, `home` (with `--home 1232103` for what is placed, `--home-tab`, `--home-sel`, and `--doing n` for what the cat is doing), `timing` and `practice` (with `--human` for a simulated player who is a little late and a little loose), `album` (with `--cards` for the stamps), and `--today` for a half-finished day on the menu, `--queue n` for a long walk queued on the shelf, `--contrast`.
+- `oniria.exe --analyze song.mp3 [--verbose]` prints the tempo, bars, repeats and charts found in any file, and `--verbose` every bar with its loudness and notes. `--selftest --verbose` does the same for the demo track's beats.
+- `oniria.exe --list-folder folder` lists the songs **+ Add a folder** would find.
+- `oniria.exe --robot log.txt --practice` practises the part that went worst twice at 75% after the walk; `--layout 0..2` and `--no-chords` play with other keys and without chords; several song files make the test a long walk.
 - `oniria.exe --robot log.txt [--diff 0..2] [song file]` is the end-to-end test. The game runs for real, with its window, its audio thread and its raw input thread, but with the master volume at zero. A second thread waits for the song screen, presses Enter, and then presses D F J K through `SendInput` at the times the chart asks for, deliberately a little early or late on some notes and skipping every twenty-fifth; a third of the way in it pauses with Esc and resumes with Enter. Keys are only sent while the game window is in front, so they cannot land in another program. When the song ends the game writes what it measured: for each note the timing that was meant, when the key was really sent and what the game measured; then totals for input, audio, clock drift, frame times, camera travel, what the walk paid and what was saved. After the song it goes back to the menu, opens the wardrobe, moves down to the first hat for sale, checks that the model is trying it on, buys it with Enter if there are fish enough, and logs the fish and what is owned before and after. It does not write the settings file.
 - `oniria.exe --shot out.png [--view menu|ready|play|pause|results|wardrobe|settings] [--at seconds] [--diff 0..2] [--scenery 0..5] [--variant 0..2] [--cat 0..6] [--hat n] [--neck n] [--back n] [--tab 0..3] [--unlock-all] [--count] [--closeup] [--size WxH] [--seq n] [--seq-step frames] [--fish n] [--xp n] [--sel n] [song file]` renders offscreen with a simulated clock, in watch mode, and saves one frame, or with `--seq` a run of frames a few steps apart (`out_0.png`, `out_1.png`, ...) for looking at motion. Without a song file it uses the demo track.

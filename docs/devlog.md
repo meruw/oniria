@@ -2,6 +2,22 @@
 
 Newest entries first.
 
+## 2026-12-01: six more
+
+**A beat grid.** Charts came from onsets alone, so they followed the sound but not the music's pulse. The analysis now tracks beats (a tempo from autocorrelation, then dynamic programming over the onset envelope), finds the first beat of each bar from where the harmony changes, ranks bars by loudness and recognises bars that come back. Charts prefer notes on the beat, give choruses more notes than verses, and repeat a bar's pattern when the music repeats it. On the demo track the tempo is found to within 0.2 beats a minute and every bar line lands right; on synthesized songs at five tempos four were found exactly and a 174 one at half speed. The first attempt put a beat on the very first frame, where the whole spectrum appears at once; the first frames are now left out. The first version of the repeats copied one bar's pattern across the whole song and tilted Cozy towards one key; now the pattern moves over by a lane each phrase.
+
+**Timing and practice.** The results have a second page: every hit as a dot, early or late, the typical lateness with a button that moves the offset, and the song in parts coloured by how each went. Any part can be practised in a loop at 75% or 50%. Slowing down meant the audio callback reading between samples and the game clock learning about the rate; presses during slowed practice were measured as precisely as at full speed.
+
+**The cat lives at home.** It naps in its bed, plays, watches the window and potters about, can be petted and given treats, and purrs. The drawing function for the cat learned to sit, lie down and look up, and to stand anywhere on the floor facing any way.
+
+**Postcards.** Fifteen places, three stamps each, in an album whose pictures are the real places rendered when it opens.
+
+**Keys, chords and contrast.** The keys can be chosen, with layouts for one hand; chords can be turned off; high contrast fades the world and badges what needs answering. The raw input thread now reads its lane keys from a table instead of four constants.
+
+**Folders, long walks and FLAC.** A folder of music is kept up with; up to six songs play as one walk; FLAC is decoded with dr_flac. Testing this found an older bug: on Windows a song passed on the command line with accents in its path could not be opened, because `argv` arrives in the old code page. The command line is now read as UTF-16 and turned into UTF-8.
+
+**Not verified:** the beat grid on real music; the folder dialog clicked through; how slowed practice sounds; the gamepad, still. The last end-to-end runs happened while the computer was in use, so some presses were never sent (the test now takes the window back and carries on).
+
 ## 2026-11-13: six things that were missing
 
 A brainstorm produced six gaps, and this pass fills them.
