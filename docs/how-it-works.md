@@ -72,6 +72,10 @@ Before the charts are built the analysis looks for the pulse. The three bands' f
 
 The charts are built on this grid (section 4). Note times are the grid positions, which on the demo track are 2.2 to 2.4 ms from the true ones. The tempo found is shown on the song screen, the cat's steps follow it (one step a beat, two in slow songs), the beat pulse that makes the scenery bounce gets a nudge on every beat, and faint lines across the path cross the spot of light on each beat, brighter at bar lines. Octave mistakes are possible: in the tests a 174 beats-a-minute song was tracked at 87. Bar repeats are still found and reported; with actions following the kind of sound, a repeated bar comes out the same on its own.
 
+### 4d. The key
+
+While the spectrum is being computed, every spectral peak between 400 Hz and 4 kHz (where the analysis's bins are narrow enough to tell semitones apart) adds its magnitude to one of twelve pitch classes. The resulting profile is compared, by correlation, with Krumhansl and Kessler's profiles for all 24 major and minor keys, and the best one wins. A minor key and its relative major share their notes and are sometimes confused; for what the key is used for that does not matter. On the demo track and eight synthesized songs in known keys, all nine came out with the right scale (three as the relative major or minor). The key is shown on the song screen, and the hit sounds, which are written in C, are moved into it (by up to six semitones either way) when the correlation is at least 0.5.
+
 ### 5. The landscape
 
 The path height is the song's loudness averaged over four-second windows, so quiet passages are valleys and loud ones are hilltops. The band loudness and the bass flux are also kept as envelopes, sampled every 8 ms, which the scene reads while playing: trees bop on the kick, stars and fireflies react to the highs.
@@ -225,6 +229,16 @@ They are mixed inside the same audio callback that plays the song, so they have 
 A loud song with a few effects on top can pass full scale. The last step of the callback leaves everything below 0.8 untouched and eases anything above it towards 1.0 with a `tanh` curve, so peaks are rounded off instead of clipped flat.
 
 The hit sound's pitch depends on the streak: the first eight hits climb a major pentatonic scale, and from then on a fixed eight-note figure near the top keeps repeating, so a long streak sounds like a tune and never keeps rising. All four instruments share the same pitch, so two notes at once always sound in unison or an octave apart.
+
+## Staying in time
+
+- **Approach rings.** For each of the next two things to answer (within one beat, kept between 0.4 and 0.75 s), a flat ring in the action's colour lies on the path around the spot of light and shrinks onto it, arriving exactly at the note's time.
+- **Early or late.** Every hit records its timing error. Under a nice or an ok, a small word says which way it was off, and the meter above the keys shows the last sixteen hits as ticks on a bar coloured by the judgement windows, fading over three seconds.
+- **On the beat.** The score and the hearts nod on every beat of the grid, which also gives the scenery's bounce a nudge (a stronger one on the first beat of a bar).
+
+## Catnip time
+
+Hits fill a gauge (a purrfect a thirty-second of it, a nice half that, a miss takes a tenth away). When it is full, it empties and the next eight bars (or sixteen seconds without a beat grid) score double; joy is held at its top, the cat trails sparkles and the edges of the screen glow pink on every beat. The guided walk has none.
 
 ## Happiness
 

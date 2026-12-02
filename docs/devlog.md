@@ -2,6 +2,16 @@
 
 Newest entries first.
 
+## 2026-12-02: more in time, more fun
+
+Five things aimed at playing in time and wanting to keep going.
+
+**Approach rings** close on the spot of light for the next things, arriving exactly when to press: the clearest possible cue for when. **Early or late** shows under every hit that was not purrfect, and a small meter above the keys shows the last sixteen hits, so a player who is consistently late can see it. **Hit sounds in the song's key**: the sounds are written in C and were played in C over everything; the analysis now finds the key (correct scale on all nine test songs) and moves them into it. **The HUD nods on the beat.** **Catnip time**: a gauge fills with good hits and, when full, gives eight bars of double points and a wilder world.
+
+The first key detector got the demo track wrong (E minor for A minor): with 21 Hz bins, notes below about 400 Hz cannot be told apart. Counting only spectral peaks between 400 Hz and 4 kHz fixed it.
+
+**Not verified:** whether the rings and the meter help a person or just add clutter, and how the key detection does on real recordings.
+
 ## 2026-12-02: making it feel like a rhythm game
 
 Played, the game did not feel like a rhythm game. Measuring why gave four reasons. The cat's actions peaked halfway through their animation, 140 to 200 ms after the key, so every hit looked late and floaty. Which key a note asked for came from the pitch of the sound and was reshuffled every phrase, so the same kick drum asked for a different key from one bar to the next. Note density was set per second, unrelated to the tempo. And the cat's steps had nothing to do with the beat.

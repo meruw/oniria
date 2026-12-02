@@ -60,6 +60,9 @@ Every hit in a row makes the walk happier, and a miss calms it back down:
 - A **perfect** hit always gets a twinkle, a burst of stars, a ring of light on the path and two new flowers.
 - As the streak grows the cat prances, blushes and gives off hearts, flowers spring up ahead of it, the trees dance harder, lamps come on, soft lights and petals drift through the sky, and eventually a rainbow comes out.
 - The five hearts under the score show the current mood. Streaks of 10, 25, 50 and 100 get a banner and a little fanfare.
+- **Catnip time.** Good hits fill the green gauge under the hearts. When it is full, the next eight bars score double, the cat leaves a trail of sparkles and the screen's edges glow pink on the beat.
+
+**Staying in time.** A ring closes on the spot of light for each of the next things, reaching it exactly when to press. A hit that is not purrfect says whether it was early or late, and the little meter above the keys shows where your last hits landed, early to the left and late to the right of the middle.
 
 ### Cats
 
@@ -166,7 +169,7 @@ Every song you open is remembered on the shelf in the main menu, most recent fir
 
 ### Sound
 
-Each action has its own soft instrument (marimba for logs, a round "bloop" for yarn, kalimba for butterflies, a small bell for bells), and the note climbs a pentatonic scale as the streak grows, so a good run plays a tune over the song. Everything is synthesized at startup; there are no audio files. The volume is on the song screen, and `oniria.exe --sfx-demo out.wav` writes a short audition.
+Each action has its own soft instrument (marimba for logs, a round "bloop" for yarn, kalimba for butterflies, a small bell for bells), and the note climbs a pentatonic scale as the streak grows, so a good run plays a tune over the song. The game finds the song's key and moves the hit sounds into it, so that tune fits the music. Everything is synthesized at startup; there are no audio files. The volume is on the song screen, and `oniria.exe --sfx-demo out.wav` writes a short audition.
 
 ### Difficulty
 
