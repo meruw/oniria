@@ -126,7 +126,9 @@ Screen-space effects are drawn after the 3D pass: streaks radiating from the pro
 
 ## Song library
 
-`oniria.songs`, next to the executable, holds one tab-separated line per song: path, name, length, and best accuracy and score for each difficulty. A song moves to the top when it is loaded. Results are only recorded when a person played (not in watch mode). The built-in track has an entry too, under a placeholder key. The shelf keeps up to 400 songs.
+`oniria.songs`, next to the executable, holds one tab-separated line per song: path, name, length, and best accuracy and score for each difficulty. A song moves to the top when a walk on it starts. Results are only recorded when a person played (not in watch mode). The built-in track has an entry too, under a placeholder key. Up to 400 songs are kept.
+
+**Music in the menus.** The menus play one of your songs, chosen at random when the game starts and then whichever is selected in the song list. It is loaded and analysed in the background through the same job as a walk, without leaving the screen, and starts from the beginning of the four bars around its most intense bar, fading in and looping. The scenery follows it exactly as it follows a walk (the envelopes and the beat grid), so the menus bounce to the music. Once a song is loaded this way, picking it starts the walk at once; a song picked while the menu music is still loading waits for that load to finish.
 
 **Folders.** The chosen folder's path is kept in `oniria.folder`. At start and when a folder is chosen, it and the folders inside it (two levels, hidden ones skipped) are listed with wide-character file calls, so names in any language work, and songs not on the shelf yet are added at the end with no length; the length is filled in the first time a song is played.
 

@@ -49,7 +49,7 @@ Pick how busy it gets:
 - **Playful** adds butterflies.
 - **Zoomies** has everything, sometimes two at once.
 
-Now and then a ball of yarn comes with a thread behind it. Keep `F` held while the cat reels it in. And if you're new, the **How to play** track at the top of the song shelf walks you through one key at a time.
+Now and then a ball of yarn comes with a thread behind it. Keep `F` held while the cat reels it in. And if you're new, the **How to play** track at the top of your songs walks you through one key at a time.
 
 <p align="center">
   <img src="docs/img/lesson.png" width="49%" alt="The guided first walk">
@@ -129,14 +129,14 @@ The first time you pass through a place, you get its postcard for your album (`A
 
 ## Your songs
 
-Drop an audio file on the window or use **+ Add a song**. MP3, OGG, WAV, FLAC and QOA all work, and there's a demo song built in, so you can play right away. Every song you open stays on your shelf with your best rank.
+While you're in the menus, one of your songs plays, picked at random, and the whole meadow bounces to its beat. Press **Play** and your songs fan out as a stack of cards, with your cat sitting beside them. The one you pick slides out with its tempo, its key, how much there is to do and your best rank on each difficulty; pick a difficulty right on the card and press Enter, and the walk starts straight away. Drop an audio file on the window or use **+ Add a song** to add more. MP3, OGG, WAV, FLAC and QOA all work, and there's a demo song built in, so you can play right away.
 
 You can also add a whole folder of music (the game keeps an eye on it for new songs), or queue up to six songs (`W`) and play them as one long walk, with the streak carrying on from one song to the next.
 
 There are three small goals every day on the main menu, and each one pays a few fish.
 
 <p align="center">
-  <img src="docs/img/menu.png" width="49%" alt="The song shelf">
+  <img src="docs/img/songs.png" width="49%" alt="The song screen: a stack of tilted cards, the chosen song pulled out, and the cat sitting beside it">
   <img src="docs/img/queue.png" width="49%" alt="Songs queued for a long walk">
 </p>
 

@@ -2,6 +2,22 @@
 
 Newest entries first.
 
+## 2026-12-05: music in the menus, and straight into the walk
+<!-- picture: menu.png -->
+
+The menus aren't quiet any more. When the game starts it picks one of your songs at random and plays it in the background, from its best part, and the whole meadow bounces along to the beat: trees, flowers, the cat's steps, even the Play button nods with it. When you open your songs, the list is already on that song, and as you move through the list the music follows you.
+
+The screen that used to come between choosing a song and playing it is gone. Everything it showed now lives on the song's card: its tempo and key, how many things there are on the path, and the difficulties, which you pick right there. Scenery and watch mode moved into the menu on the left. Press Enter and you're walking, usually without even a loading screen, since the song is already playing.
+
+The main menu itself is simpler too: one big Play button.
+
+## 2026-12-05: a proper song screen
+<!-- picture: songs.png -->
+
+Picking a song used to happen in a little list on the side of the main menu. Now it has a screen of its own. Press Enter and a dark panel slides in with a big title made of paper cut-outs, your songs fan out as a stack of tilted cards with big numbers on them, and the cat sits down beside them to wait for you.
+
+The song you pick slides out of the stack as a big coral card with its length, your best score and your rank on each difficulty, and the rank stamp jumps a little every time you move. The list slides along with a bit of bounce. Adding songs, putting a long walk together and forgetting a song are all big words on the left.
+
 ## 2026-12-05: the devlog gets a home
 
 This devlog has its own page on the website now. The entries hang off a little path with paw prints, each with a date stamp and, when there's a good one, a screenshot from that day. It's built from these same notes, so nothing has to be written twice.
