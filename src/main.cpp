@@ -167,7 +167,7 @@ static void SaveSettings()
     FILE* f = fopen(ConfigPath().c_str(), "w");
     if (!f) return;
     fprintf(f, "diff=%d\nspeed=%.2f\noffset=%d\nwatch=%d\nhints=%d\nsfx=%d\nscenery=%d\ncat=%d\n",
-            gCfg.diff, gCfg.speed, gCfg.offsetMs, gCfg.watch ? 1 : 0, gCfg.hints ? 1 : 0, gCfg.sfx, gCfg.scenery, gCfg.cat);
+            gCfg.diff, gCfg.speed, gCfg.offsetMs, 0, gCfg.hints ? 1 : 0, gCfg.sfx, gCfg.scenery, gCfg.cat);   // watching is chosen per walk, never kept
     fprintf(f, "hat=%d\nneck=%d\nback=%d\nmusic=%d\nfps=%d\nmotion=%d\n", gCfg.hat, gCfg.neck, gCfg.back, gCfg.music, gCfg.fps, gCfg.motion);
     fprintf(f, "key0=%d\nkey1=%d\nkey2=%d\nkey3=%d\nchords=%d\ncontrast=%d\nlang=%d\n", gCfg.keys[0], gCfg.keys[1], gCfg.keys[2], gCfg.keys[3], gCfg.chords ? 1 : 0,
             gCfg.contrast ? 1 : 0, gCfg.lang);
@@ -267,7 +267,7 @@ static void RememberSong(const std::string& path, const std::string& name, float
         gLibrary.erase(gLibrary.begin() + (old - gLibrary.data()));
     }
     entry.path = path;
-    entry.name = name;
+    if (entry.name.empty()) entry.name = name;   // a song renamed on the shelf keeps its name
     entry.duration = duration;
     gLibrary.insert(gLibrary.begin(), entry);
     if (gLibrary.size() > kLibraryMax) gLibrary.resize(kLibraryMax);
@@ -315,6 +315,39 @@ static void UseFolder(const std::string& folder)
     const int added = ScanFolder(folder);
     gError.clear();
     gNotice = added ? TextFormat(L("%d new songs from %s"), added, GetFileName(folder.c_str())) : TextFormat(L("no new songs in %s"), GetFileName(folder.c_str()));
+}
+
+// Puts songs on the shelf (new ones at the top) without playing them; their
+// length is learned when they are first loaded. The song list then opens on the
+// first of them, and the lobby starts playing it.
+static int  gMenuSelPending = -1;      // set here, picked up by the song list
+static void AddSongs(const std::vector<std::string>& paths)
+{
+    static const char* kAudio[] = { ".mp3", ".ogg", ".wav", ".flac", ".qoa" };
+    std::string first;
+    int added = 0;
+    for (auto it = paths.rbegin(); it != paths.rend(); ++it) {   // in reverse, so they end up in the order given
+        const std::string& path = *it;
+        if (PlatformIsFolder(path.c_str())) continue;
+        std::string ext = GetFileExtension(path.c_str()) ? GetFileExtension(path.c_str()) : "";
+        for (char& ch : ext) ch = (char)tolower((unsigned char)ch);
+        if (std::none_of(std::begin(kAudio), std::end(kAudio), [&](const char* a) { return ext == a; })) continue;
+        if (!FindSong(path)) {
+            SongEntry e;
+            e.path = path;
+            e.name = GetFileNameWithoutExt(path.c_str());
+            gLibrary.insert(gLibrary.begin(), e);
+            added++;
+        }
+        first = path;
+    }
+    if (gLibrary.size() > kLibraryMax) gLibrary.resize(kLibraryMax);
+    if (added) SaveLibrary();
+    gError.clear();
+    if (first.empty()) { gError = "Could not decode that file. Try MP3, OGG, WAV or FLAC."; return; }
+    gNotice = added == 1 ? TextFormat(L("Added %s to your songs"), GetFileNameWithoutExt(first.c_str())) :
+              added > 1 ? TextFormat(L("Added %d songs to your songs"), added) : "";
+    for (int i = 0; i < (int)gLibrary.size(); i++) if (gLibrary[i].path == first) gMenuSelPending = i;
 }
 
 // ---------------------------------------------------------------------------
@@ -697,6 +730,8 @@ static float       gLobbyGain = 0.0f;     // fades the lobby music in and out
 static bool        gLobbyPlaying = false; // lobby music is running
 static bool        gLobbyLive = false;    // ...and this frame the scene follows it
 static double      gLobbyFrom = 0.0;      // where the lobby music starts and loops back to
+static float       gNowPlayingAt = -99.0f; // when the lobby started a song (scene time), for the "now playing" card
+static std::string gNowPlayingName;
 // A walk picked while the lobby was still loading its music waits for that load to finish.
 static struct { bool on = false, walk = false, demo = false, tutorial = false; std::string path, name; } gPending;
 
@@ -2462,6 +2497,7 @@ static void BeginLoad(const std::string& path, bool demo)
     }
     gError.clear();
     gJob.name = demo ? "Demo track" : GetFileNameWithoutExt(path.c_str());
+    if (const SongEntry* known = demo ? nullptr : FindSong(path)) gJob.name = known->name;   // as renamed on the shelf
     gJob.path = demo ? kDemoKey : path;
     gJob.walk.clear();
     gJobTutorial = demo && gWantTutorial;
@@ -2570,6 +2606,7 @@ static void FinishLoad()
     }
     gPlayer.rate.store(1.0);
     if (quiet) {   // lobby music: in place, and UpdateLobby starts it from its best part
+        if (SongEntry* e = FindSong(gSongPath); e && e->duration <= 0.0f && !gSim) { e->duration = (float)gSong.duration; SaveLibrary(); }
         gTutorial = false;
         BuildPathHeights();
         gLobbyPlaying = false;
@@ -2643,6 +2680,8 @@ static double UpdateLobby(float dt)
     const std::string want = LobbyKey(gLobbyWant);
     const bool have = !want.empty() && want == gSongPath && !gTutorial;
     if (have && !gLobbyPlaying) {
+        if (gNowPlayingName != gSongName || gScene.time - gNowPlayingAt > 30.0f) gNowPlayingAt = gScene.time;   // say what is playing
+        gNowPlayingName = gSongName;
         gLobbyFrom = LobbyStart();
         gPlayer.rate.store(1.0);
         SeekAndPlay(gLobbyFrom);
@@ -5265,7 +5304,7 @@ static void ActionIcon(int action, int cx, int cy, bool ink = false)
 static void OpenSongDialog()
 {
     std::string path;
-    if (PlatformOpenAudioDialog(GetWindowHandle(), path)) BeginLoad(path, false);
+    if (PlatformOpenAudioDialog(GetWindowHandle(), path)) { AddSongs({ path }); gState = ST_SONGS; }
 }
 
 // A parallelogram leaning right: its top edge sits `slant` pixels further
@@ -5313,10 +5352,11 @@ static void DrawTitle(int cx, int y, int size)
     }
 }
 
-static void PickSong(int index)
+static void PickSong(int index, bool watch = false)
 {
     if (index < 0 || index >= (int)gLibrary.size()) return;
     const SongEntry entry = gLibrary[index];   // a copy: loading reorders the library
+    gCfg.watch = watch;   // watching (the cat plays, nothing is earned) is chosen per walk
     SaveSettings();
     gPractice = false;
     if (entry.path != kTutorialKey && entry.path == gSongPath && !gTutorial && gJob.stage.load() == 0 && !gJob.thread.joinable()) {
@@ -5359,17 +5399,10 @@ static void DrawMenu()
     const int leftCx = shelfX / 2, titleSize = shelfX >= 330 ? 50 : 40;
     DrawTitle(leftCx, 34, titleSize);
     Text("a cozy walk through your music", leftCx, 40 + titleSize, 10, kInk);
-    if (!gError.empty() || !gNotice.empty()) {
-        const bool error = !gError.empty();
-        const std::string msg = Fit(L((error ? gError : gNotice).c_str()), 10, shelfX - 24);
-        const int w = MeasureText(msg.c_str(), 10) + 16;
-        Card(leftCx - w / 2, 58 + titleSize, w, 18, kPaper, error ? kCoralLine : kLine);
-        Text(msg.c_str(), leftCx, 62 + titleSize, 10, error ? kCoralLine : kCocoa, 1, false);
-    }
 
     {   // Today's goals.
         EnsureToday();
-        const int w = 232, x = leftCx - w / 2, y = 53 + titleSize + (gError.empty() && gNotice.empty() ? 0 : 22);
+        const int w = 232, x = leftCx - w / 2, y = 53 + titleSize;
         Card(x, y, w, 54, Fade(kPaper, 0.93f), kLine);
         Text("Today", x + 8, y + 4, 10, kCocoaSoft, 0, false);
         if ((gDaily.done & 8) != 0) Text("all done, see you tomorrow", x + w - 8, y + 4, 10, kCocoaSoft, 2, false);
@@ -5432,7 +5465,7 @@ static void DrawMenu()
             gState = ST_SONGS;
         }
     }
-    if (gLobbyPlaying && LobbyKey(gLobbyWant) == gSongPath) {   // what the lobby is playing, small, top right
+    if (gLobbyPlaying && LobbyKey(gLobbyWant) == gSongPath && gScene.time - gNowPlayingAt > 5.0f) {   // what the lobby is playing, small, top right
         const std::string name = Fit(gSongPath == kDemoKey ? L("Demo track") : gSongName, 10, 180);
         const int right = gVW - 10, w = MeasureText(name.c_str(), 10);
         Poly2((float)right - w - 12, 15.5f, 3.0f, 2.5f, 6, 0, kInk);
@@ -5519,6 +5552,11 @@ static void Gear2(float cx, float cy, Color c)
     Poly2(cx, cy, 2.2f, 2.2f, 8, 0, kPaper);
 }
 
+// Renaming a song on the shelf: the chosen card's name becomes a text field.
+static bool        gRenaming = false;
+static std::string gRenameText;
+static bool        gWheelOwned = false;   // the song list used the mouse wheel this frame, so it is not the volume
+
 // Letters cut out of coloured paper and stuck on at angles: the song screen's title.
 static void StickerTitle(const char* text, float x, float y, int size)
 {
@@ -5541,7 +5579,7 @@ static void StickerTitle(const char* text, float x, float y, int size)
         DrawRectanglePro(Rectangle{ cx + 3, cy + 4, w + 4, h + 4 }, Vector2{ w * 0.5f + 2, h * 0.5f + 2 }, angle, Fade(kCocoa, 0.6f));
         DrawRectanglePro(Rectangle{ cx, cy, w + 4, h + 4 }, Vector2{ w * 0.5f + 2, h * 0.5f + 2 }, angle, k == 2 ? kCream : kCocoa);
         DrawRectanglePro(Rectangle{ cx, cy, w, h }, Vector2{ w * 0.5f, h * 0.5f }, angle, kFill[k]);
-        DrawTextPro(font, letter, Vector2{ cx, cy }, Vector2{ m.x * 0.5f, m.y * 0.5f }, angle, (float)big, big / 10.0f, kInkOf[k]);
+        DrawTextEx(font, letter, Vector2{ roundf(cx - m.x * 0.5f), roundf(cy - m.y * 0.5f) }, (float)big, big / 10.0f, kInkOf[k]);   // upright, so the pixel letters stay crisp
         pen += w - 2;
         n++;
     }
@@ -5616,22 +5654,24 @@ static void DrawSongs()
             Text(what, (int)ax + 16, (int)ay, 10, kCream, 0, false);
             ax += MeasureText(what, 10) + 30;
         }
-        if (Key(KEY_LEFT) && gCfg.diff > 0) { gCfg.diff--; PlaySfx(SFX_CLICK, 3.0f + gCfg.diff); }
-        if (Key(KEY_RIGHT) && gCfg.diff < DIFF_COUNT - 1) { gCfg.diff++; PlaySfx(SFX_CLICK, 3.0f + gCfg.diff); }
+        if (!gRenaming && Key(KEY_LEFT) && gCfg.diff > 0) { gCfg.diff--; PlaySfx(SFX_CLICK, 3.0f + gCfg.diff); }
+        if (!gRenaming && Key(KEY_RIGHT) && gCfg.diff < DIFF_COUNT - 1) { gCfg.diff++; PlaySfx(SFX_CLICK, 3.0f + gCfg.diff); }
     }
 
     // Moving through the songs: keys, the wheel, or clicking a card. The stack follows on a spring.
-    if (count > 0) {
+    if (count > 0 && !gRenaming) {
         int step = 0;
         if (Key(KEY_DOWN)) step++;
         if (Key(KEY_UP)) step--;
-        const float wheel = gSim ? 0.0f : GetMouseWheelMove();
+        const float stackX = roundf(W * (narrow ? 0.68f : 0.535f) - shift * 0.4f), mx = Mouse().x;
+        const float wheel = gSim || mx < stackX - 151 || mx > stackX + 171 ? 0.0f : GetMouseWheelMove();   // over the cards the wheel scrolls; elsewhere it is the volume
         if (wheel < 0.0f) step++;
         if (wheel > 0.0f) step--;
         const int was = gMenuSel;
         gMenuSel = std::clamp(gMenuSel + step, 0, count - 1);
         if (gMenuSel != was) PlaySfx(SFX_CLICK, 5.0f, 0.7f);
     }
+    if (gMenuSelPending >= 0) { gMenuSel = gMenuSelPending; gMenuSelPending = -1; }
     gMenuSel = std::clamp(gMenuSel, 0, std::max(0, count - 1));
     if (count > 0 && gLibrary[gMenuSel].path != gLobbyWant) { gLobbyWant = gLibrary[gMenuSel].path; gLobbyWantAt = gScene.time; }   // the lobby plays what is chosen
     if (gShelfShown < 0) gShelfPos = (float)gMenuSel;
@@ -5644,25 +5684,27 @@ static void DrawSongs()
     }
 
     int pick = -1;
+    bool watchPick = false;
     const Vector2 mouse = Mouse();
-    const bool click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState;
+    const bool click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState && !gRenaming;
     auto rankOf = [](const SongEntry& e) { const float b = std::max(e.best[0], std::max(e.best[1], e.best[2])); return b >= 0.0f ? RankOf(b) : -1; };
     auto numberOf = [](int i) { return TextFormat("%02d", i); };
 
-    // The stack of cards, all tilted together around one point.
+    // The stack of cards, fanned out on a diagonal. The cards stand straight so
+    // their pixel lettering stays crisp; the slant is in the fan and the paper.
     {
-        const float px = W * (narrow ? 0.68f : 0.47f) - shift * 0.4f, py = H * 0.58f, angle = -7.0f;
-        const float cw = 236, rowH = 33, stripH = 27, featH = 100;
+        const float px = roundf(W * (narrow ? 0.68f : 0.535f) - shift * 0.4f), py = roundf(H * 0.58f), angle = 0.0f;
+        const float cw = 222, rowH = 33, stripH = 27, featH = 100;
         const float ca = cosf(angle * kPi / 180.0f), sa = sinf(angle * kPi / 180.0f);
         // The pointer in the stack's own frame.
         const Vector2 local = { (mouse.x - px) * ca + (mouse.y - py) * sa, -(mouse.x - px) * sa + (mouse.y - py) * ca };
         auto rowY = [&](float d) { return d * rowH + std::clamp(d, -1.0f, 1.0f) * (featH + 8 - rowH) * 0.5f; };
         // How far the stack reaches up (to just under the title) and down (to the bottom edge).
-        const float above = py - 100, below = H - py - 16, reach = std::max(above, below);
+        const float above = py - 112, below = H - py - 16, reach = std::max(above, below);   // the top stops short of the key line under the title
         rlDrawRenderBatchActive();
         rlPushMatrix();
         rlTranslatef(px, py, 0);
-        rlRotatef(angle, 0, 0, 1);
+        if (count > 0 && mouse.x > px - cw * 0.5f - 40 && mouse.x < px + cw * 0.5f + 60) gWheelOwned = true;   // the wheel scrolls the list here
 
         for (int i = 0; i < count; i++) {
             if (i == gMenuSel) continue;
@@ -5672,7 +5714,7 @@ static void DrawSongs()
             const float fade = std::clamp((limit + 6 - fabsf(y)) / 24.0f, 0.0f, 1.0f);
             if (fade <= 0.02f) continue;
             const SongEntry& e = gLibrary[i];
-            const float x = -cw * 0.5f + d * 6.0f, top = y - stripH * 0.5f;
+            const float x = -cw * 0.5f + d * 9.0f, top = y - stripH * 0.5f;
             const bool hot = fade > 0.6f && local.x >= x && local.x <= x + cw && local.y >= top && local.y <= top + stripH;
             const float hx = x - (hot ? 4.0f : 0.0f);
             DrawRectangle((int)hx + 3, (int)top + 3, (int)cw, (int)stripH, Fade(kCocoa, 0.45f * fade));
@@ -5718,21 +5760,33 @@ static void DrawSongs()
             // The name on a cream strip across the top.
             const float nx = fx + 64, nw = fw - 64 - 8;
             DrawRectangle((int)nx - 2, (int)fy + 6, (int)nw + 4, 30, kCocoa);
-            DrawRectangle((int)nx, (int)fy + 8, (int)nw, 26, kCream);
-            if (MeasureText(e.name.c_str(), 20) <= nw - 12) Text(e.name.c_str(), (int)nx + 6, (int)fy + 12, 20, kCocoa, 0, false);
+            DrawRectangle((int)nx, (int)fy + 8, (int)nw, 26, gRenaming ? kPeach : kCream);
+            if (gRenaming) {   // typing a new name: the end of it, with a blinking caret
+                std::string shown = gRenameText;
+                while (!shown.empty() && MeasureText(shown.c_str(), 10) > nw - 18) {
+                    size_t cut = 1;
+                    while (cut < shown.size() && ((unsigned char)shown[cut] & 0xC0) == 0x80) cut++;
+                    shown.erase(0, cut);
+                }
+                Text(shown.c_str(), (int)nx + 6, (int)fy + 16, 10, kCocoa, 0, false);
+                if (fmodf(gScene.time, 1.0f) < 0.6f) DrawRectangle((int)nx + 7 + MeasureText(shown.c_str(), 10), (int)fy + 14, 1, 13, kCocoa);
+            } else if (MeasureText(e.name.c_str(), 20) <= nw - 12) Text(e.name.c_str(), (int)nx + 6, (int)fy + 12, 20, kCocoa, 0, false);
             else Text(Fit(e.name, 10, (int)nw - 12).c_str(), (int)nx + 6, (int)fy + 16, 10, kCocoa, 0, false);
             // What there is to know about it.
             const int lx = (int)nx + 2;
             int ly = (int)fy + 41;
             const int secs = (int)e.duration;
             const float best = e.best[gCfg.diff];
-            if (e.path == kTutorialKey) {
+            if (gRenaming) {
+                Text("Type a new name for this song.", lx, ly, 10, kCream, 0, false); ly += 12;
+                Text("Enter saves it, Esc leaves it as it was.", lx, ly, 10, Fade(kCream, 0.8f), 0, false);
+            } else if (e.path == kTutorialKey) {
                 Text("a gentle lesson, one key at a time", lx, ly, 10, kCream, 0, false); ly += 12;
                 Text("over the built-in song", lx, ly, 10, kCream, 0, false);
             } else {
                 // Once the lobby has listened to it, its tempo, key and how much there is to do.
                 const bool known = LobbyKey(e.path) == gSongPath && !gTutorial;
-                const int maxW = (int)(fx + fw) - lx - 48;
+                const int maxW = (int)(fx + fw) - lx - 46;
                 std::string first = secs > 0 ? TextFormat(L("%d:%02d"), secs / 60, secs % 60) : "";
                 if (known && gSong.bpm > 0.0) first += std::string(first.empty() ? "" : "  -  ") + TextFormat(L("%.0f bpm, %s"), gSong.bpm, L(kKeyName[gSong.keyMinor ? 1 : 0][gSong.keyTonic]));
                 if (!first.empty()) { Text(Fit(first, 10, maxW).c_str(), lx, ly, 10, kCream, 0, false); ly += 11; }
@@ -5759,28 +5813,25 @@ static void DrawSongs()
                 else Text("-", (int)bx + nw2 + 12, py0 + 2, 10, chosenDiff ? kCocoa : kCream, 1, false);
                 bx += pw + 5;
             }
-            // A sticker with the difficulty you will play, stuck on the corner at an angle.
-            {
-                const char* diff = L(kDiffName[gCfg.diff]);
-                const int dw = MeasureText(diff, 10) + 12;
-                const float sx = fx + fw - dw * 0.5f - 10, sy = fy + 48;
-                DrawRectanglePro(Rectangle{ sx, sy, (float)dw + 4, 18 }, Vector2{ dw * 0.5f + 2, 9 }, 9.0f, kCream);
-                DrawRectanglePro(Rectangle{ sx, sy, (float)dw, 14 }, Vector2{ dw * 0.5f, 7 }, 9.0f, kCocoa);
-                const Vector2 m = MeasureTextEx(GetFontDefault(), diff, 10, 1);
-                DrawTextPro(GetFontDefault(), diff, Vector2{ sx, sy }, Vector2{ m.x * 0.5f, m.y * 0.5f }, 9.0f, 10, 1, kCoralHot);
-            }
             // The best rank as a big stamp, which jumps when the card is picked.
             const int rank = rankOf(e);
             const float sx = fx + fw - 26, sy = fy + featH - 30, rs = 17.0f * (1.0f + 0.45f * pop), turn = kPi / 4 + 0.25f - 0.6f * pop;
             const Color stamp = e.path == kTutorialKey ? kCoralLine : rank >= 0 ? kRankColour[rank] : kPeach;
-            Poly2(sx + 3, sy + 3, rs + 3, rs + 3, 4, turn, Fade(kCocoa, 0.5f));
-            Poly2(sx, sy, rs + 3, rs + 3, 4, turn, kCocoa);
-            Poly2(sx, sy, rs, rs, 4, turn, stamp);
-            if (e.path == kTutorialKey || rank >= 0) {
+            if (gRenaming) {
+                // out of the way of the instructions while a name is being typed
+            } else if (e.path == kTutorialKey || rank >= 0) {
+                Poly2(sx + 3, sy + 3, rs + 3, rs + 3, 4, turn, Fade(kCocoa, 0.5f));
+                Poly2(sx, sy, rs + 3, rs + 3, 4, turn, kCocoa);
+                Poly2(sx, sy, rs, rs, 4, turn, stamp);
                 const char* letter = e.path == kTutorialKey ? "?" : kRankLetter[rank];
                 Text(letter, (int)sx + 1, (int)sy - 9, 20, kCocoa, 1, false);
                 Text(letter, (int)sx, (int)sy - 10, 20, kCream, 1, false);
-            } else Paw2(sx, sy, 8.0f, kCream);
+            } else {
+                Poly2(sx + 3, sy + 3, rs + 3, rs + 3, 4, turn, Fade(kCocoa, 0.5f));
+                Poly2(sx, sy, rs + 3, rs + 3, 4, turn, kCocoa);
+                Poly2(sx, sy, rs, rs, 4, turn, stamp);
+                Paw2(sx, sy, 8.0f, kCream);
+            }
             const int queued = (int)(std::find(gQueue.begin(), gQueue.end(), e.path) - gQueue.begin());
             if (queued < (int)gQueue.size()) {
                 Poly2(fx + 2, fy + 2, 10, 10, 10, 0, kCocoa);
@@ -5797,42 +5848,45 @@ static void DrawSongs()
     {
         struct Action { const char* label; const char* key; bool enabled; int id; };
         const bool real = count > 0 && gLibrary[gMenuSel].path[0] != '<';
+        const bool playable = count > 0 && gLibrary[gMenuSel].path != kTutorialKey;
         std::vector<Action> acts = { { "Play", "Enter", count > 0, 0 } };
         if (gQueue.size() >= 2) acts.push_back({ TextFormat(L("Walk %d songs together"), (int)gQueue.size()), "Shift+Enter", true, 1 });
+        acts.push_back({ "Watch it play (no XP)", "A", playable, 10 });
         const bool queued = real && std::find(gQueue.begin(), gQueue.end(), gLibrary[gMenuSel].path) != gQueue.end();
         acts.push_back({ queued ? "Leave the long walk" : "Add to a long walk", "W", real && (queued || (int)gQueue.size() < kWalkMaxSongs), 2 });
+        acts.push_back({ "Rename", "R", real, 11 });
         acts.push_back({ "Forget this song", "Del", real, 3 });
 #ifndef __EMSCRIPTEN__
         acts.push_back({ "+ Add a song", "O", true, 4 });
         acts.push_back({ "+ Add a folder", "", true, 5 });
 #endif
-        static std::string scenery, watch;   // labels built each frame; kept alive for the list
+        static std::string scenery;   // built each frame; kept alive for the list
         scenery = TextFormat(L("Scenery: %s"), gCfg.scenery == 0 ? L("Journey") : L(kBiomeName[gCfg.scenery - 1]));
-        watch = gCfg.watch ? L("Watch mode: on") : L("Watch mode: off");
         acts.push_back({ scenery.c_str(), "", true, 8 });
-        acts.push_back({ watch.c_str(), "", true, 9 });
         acts.push_back({ "Settings", "S", true, 7 });
         acts.push_back({ "Back", "Esc", true, 6 });
-        const float left = 22 + shift;
-        float y = H - 30 - 30 - (acts.size() - 1) * 19.0f;
+        const float left = 22 + shift, step = 18.0f, top = H - 22 - 30 - (acts.size() - 1) * step;
+        float y = top;
         int chosen = -1, hover = -1;
+        const Rectangle area = { left - 10, top - 4, 230, H - top };
         for (size_t a = 0; a < acts.size(); a++) {
             const char* label = L(acts[a].label);
-            const int size = a == 0 ? 20 : 10, tw = MeasureText(label, size), h = a == 0 ? 26 : 16;
-            const float x = left + (acts.size() - 1 - a) * 2.0f;   // the list leans with the panel
+            const int size = a == 0 ? 20 : 10, tw = MeasureText(label, size), h = a == 0 ? 26 : 15;
+            const float x = left + (acts.size() - 1 - a) * 1.5f;   // the list leans with the panel
             const Rectangle r = { x - 6, y, (float)tw + 70, (float)h };
-            const bool hot = acts[a].enabled && CheckCollisionPointRec(mouse, r);
+            const bool hot = !gRenaming && acts[a].enabled && CheckCollisionPointRec(mouse, r);
             if (hot) hover = (int)a;
-            const bool lit = hot || (a == 0 && hover < 0 && !CheckCollisionPointRec(mouse, Rectangle{ left - 10, H - 60 - (acts.size() - 1) * 19.0f, 230, (acts.size() + 1) * 19.0f }));
+            const bool lit = hot || (a == 0 && hover < 0 && !gRenaming && !CheckCollisionPointRec(mouse, area));
             if (lit) {
                 Slant(x - 8 + 3, y + 3, (float)tw + 22, (float)h, 7, Fade(kCocoa, 0.8f));
                 Slant(x - 8, y, (float)tw + 22, (float)h, 7, kCoral);
             }
             const Color ink = !acts[a].enabled ? Fade(kCream, 0.3f) : lit ? kCocoa : kCream;
             Text(label, (int)x + 2, (int)y + (h - size) / 2, size, ink, 0, !lit);
-            if (*acts[a].key && lit) Text(acts[a].key, (int)x + tw + 22, (int)y + (h - 10) / 2, 10, Fade(kCream, 0.7f), 0, false);   // the shortcut, for the one under the pointer
+            const bool longKey = strlen(acts[a].key) > 5;   // a long shortcut only beside the one under the pointer, so it never runs into the cards
+            if (*acts[a].key && (lit || !longKey)) Text(L(acts[a].key), (int)x + tw + (lit ? 22 : 10), (int)y + (h - 10) / 2, 10, Fade(kCream, !acts[a].enabled ? 0.18f : lit ? 0.8f : 0.45f), 0, false);
             if (hot && click) chosen = acts[a].id;
-            y += a == 0 ? 30.0f : 19.0f;
+            y += a == 0 ? 30.0f : step;
         }
         if (!gQueue.empty()) {   // the long walk being put together
             float seconds = 0.0f;
@@ -5841,20 +5895,51 @@ static void DrawSongs()
             const char* walk = TextFormat(L("Long walk: %d songs, %d:%02d  -  Backspace clears it"), (int)gQueue.size(), secs / 60, secs % 60);
             Text(walk, (int)left, (int)H - 14, 10, kPeach, 0);
         }
-        if (Key(KEY_ENTER) && IsKeyDown(KEY_LEFT_SHIFT) && gQueue.size() >= 2) chosen = 1;
-        else if ((Key(KEY_ENTER) && !IsKeyDown(KEY_LEFT_SHIFT)) || Key(KEY_SPACE)) chosen = 0;
-        if (Key(KEY_W) && real) chosen = 2;
-        if (Key(KEY_DELETE) && real) chosen = 3;
+        if (gRenaming) {   // typing a name: nothing else listens to the keyboard
+            int c;
+            while ((c = GetCharPressed()) > 0) {
+                if (c < 32 || gRenameText.size() >= 120) continue;
+                int n = 0;
+                const char* utf8 = CodepointToUTF8(c, &n);
+                gRenameText.append(utf8, (size_t)n);
+            }
+            if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !gRenameText.empty()) {
+                size_t cut = gRenameText.size() - 1;
+                while (cut > 0 && ((unsigned char)gRenameText[cut] & 0xC0) == 0x80) cut--;
+                gRenameText.erase(cut);
+            }
+            if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) {
+                std::string name = gRenameText;
+                while (!name.empty() && name.back() == ' ') name.pop_back();
+                while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+                if (!name.empty() && count > 0) {
+                    SongEntry& e = gLibrary[gMenuSel];
+                    e.name = name;
+                    if (e.path == gSongPath) gSongName = name;
+                    SaveLibrary();
+                    PlaySfx(SFX_CLICK, 7.0f);
+                }
+                gRenaming = false;
+            } else if (IsKeyPressed(KEY_ESCAPE)) gRenaming = false;
+        } else {
+            if (Key(KEY_ENTER) && IsKeyDown(KEY_LEFT_SHIFT) && gQueue.size() >= 2) chosen = 1;
+            else if ((Key(KEY_ENTER) && !IsKeyDown(KEY_LEFT_SHIFT)) || Key(KEY_SPACE)) chosen = 0;
+            if (Key(KEY_A) && playable) chosen = 10;
+            if (Key(KEY_W) && real) chosen = 2;
+            if (Key(KEY_R) && real) chosen = 11;
+            if (Key(KEY_DELETE) && real) chosen = 3;
 #ifndef __EMSCRIPTEN__
-        if (Key(KEY_O)) chosen = 4;
+            if (Key(KEY_O)) chosen = 4;
 #endif
-        if (Key(KEY_BACKSPACE)) gQueue.clear();
-        if (Key(KEY_ESCAPE)) chosen = 6;
-        if (Key(KEY_S)) chosen = 7;
+            if (Key(KEY_BACKSPACE)) gQueue.clear();
+            if (Key(KEY_ESCAPE)) chosen = 6;
+            if (Key(KEY_S)) chosen = 7;
+        }
         if (chosen >= 0 && hover >= 0) PlaySfx(SFX_CLICK);
         switch (chosen) {
             case 0: pick = gMenuSel; break;
-            case 1: BeginLoadWalk(); return;
+            case 10: pick = gMenuSel; watchPick = true; break;
+            case 1: gCfg.watch = false; BeginLoadWalk(); return;
             case 2: {
                 const std::string& path = gLibrary[gMenuSel].path;
                 auto it = std::find(gQueue.begin(), gQueue.end(), path);
@@ -5863,6 +5948,11 @@ static void DrawSongs()
                 PlaySfx(SFX_CLICK, 4.0f + (float)gQueue.size());
                 break;
             }
+            case 11:
+                gRenaming = true;
+                gRenameText = gLibrary[gMenuSel].name;
+                while (GetCharPressed() > 0) {}   // the R that opened it is not part of the name
+                break;
             case 3: {
                 const std::string path = gLibrary[gMenuSel].path;
                 gQueue.erase(std::remove(gQueue.begin(), gQueue.end(), path), gQueue.end());
@@ -5877,25 +5967,16 @@ static void DrawSongs()
             case 6: SaveSettings(); gState = ST_MENU; return;
             case 7: OpenSettings(); return;
             case 8: gCfg.scenery = (gCfg.scenery + 1) % (BIOME_COUNT + 1); break;
-            case 9: gCfg.watch = !gCfg.watch; break;
             default: break;
         }
     }
 
-    // A friendly line or an error, under the title.
-    if (!gError.empty() || !gNotice.empty()) {
-        const bool error = !gError.empty();
-        const std::string msg = Fit(L((error ? gError : gNotice).c_str()), 10, (int)(W * 0.5f));
-        const int w = MeasureText(msg.c_str(), 10) + 16;
-        Card(30 + (int)shift, 92, w, 18, kPaper, error ? kCoralLine : kLine);
-        Text(msg.c_str(), 38 + (int)shift, 96, 10, error ? kCoralLine : kCocoa, 0, false);
-    }
 #ifdef __EMSCRIPTEN__
     Text(TextFormat("%s %s", L("To play your own songs,"), L("download the game (it's free).")), (int)(W * 0.5f), (int)H - 14, 10, kSoft);
 #endif
 
     if (gState != ST_SONGS) return;   // a dialog started a load
-    PickSong(pick);
+    PickSong(pick, watchPick);
 }
 
 static void DrawHud(double t)
@@ -6914,6 +6995,68 @@ static void DrawAlbum()
     if (Button(x0 + gridW / 2 - 50, gVH - 34, 100, 22, "Back", 1) || Key(KEY_ESCAPE)) gState = ST_MENU;
 }
 
+// On top of every screen: the music volume on the mouse wheel, with a little
+// meter, and cards in the top right corner for what the lobby is playing and
+// for news (a song added, something that went wrong).
+static float gVolumeAt = -99.0f;
+static void DrawOverlays()
+{
+    const float now = gScene.time;
+    // The wheel turns the music up and down, except where it scrolls something.
+    const bool wheelFree = gState != ST_SETTINGS && gState != ST_CALIBRATE && !gWheelOwned;
+    const float wheel = gSim || !wheelFree ? 0.0f : GetMouseWheelMove();
+    gWheelOwned = false;
+    if (wheel != 0.0f) {
+        const int was = gCfg.music;
+        gCfg.music = std::clamp(gCfg.music + (wheel > 0.0f ? 1 : -1), 0, 10);
+        gVolumeAt = now;
+        if (gCfg.music != was) { PlaySfx(SFX_CLICK, (float)gCfg.music, 0.6f); SaveSettings(); }
+    }
+    if (now - gVolumeAt < 1.6f) {
+        const float fade = std::clamp((1.6f - (now - gVolumeAt)) / 0.3f, 0.0f, 1.0f);
+        const int w = 168, x = gVW / 2 - w / 2, y = 10;
+        Slant((float)x + 3, (float)y + 3, (float)w, 20, 6, Fade(kCocoa, 0.6f * fade));
+        SlantCard((float)x, (float)y, (float)w, 20, 6, Fade(kCocoa, 0.92f * fade), Fade(kCream, fade));
+        Text("Music", x + 12, y + 5, 10, Fade(kCream, fade), 0, false);
+        for (int i = 0; i < 10; i++) {
+            const bool on = i < gCfg.music;
+            DrawRectangle(x + 58 + i * 9, y + 13 - i, 6, 3 + i, Fade(on ? kCoral : Color{ 120, 100, 120, 255 }, fade));
+        }
+        Text(TextFormat("%d", gCfg.music), x + w - 4, y + 5, 10, Fade(kCream, fade), 2, false);
+    }
+    if (!InLobby() || gState == ST_SETTINGS) return;
+    int cardY = 8;
+    auto card = [&](float since, float last, const char* tag, Color tagColour, const std::string& line) {
+        if (since < 0.0f || since > last) return;
+        const float in = std::min(1.0f, since / 0.25f), out = std::clamp((last - since) / 0.35f, 0.0f, 1.0f);
+        const float k = std::min(in, out), ease = k * k * (3.0f - 2.0f * k);
+        const std::string text = Fit(line, 10, 200);
+        const int w = std::max(MeasureText(text.c_str(), 10), MeasureText(L(tag), 10) + 20) + 30;
+        const float x = (float)gVW - 8 - w + (1.0f - ease) * (w + 20);
+        Slant(x + 3, (float)cardY + 3, (float)w, 30, 7, Fade(kCocoa, 0.6f));
+        SlantCard(x, (float)cardY, (float)w, 30, 7, kCream, kCocoa);
+        SlantCard(x + 12, (float)cardY - 5, (float)MeasureText(L(tag), 10) + 12, 12, 3, tagColour, kCocoa);
+        Text(tag, (int)x + 18, cardY - 4, 10, kCream, 0, false);
+        Text(text.c_str(), (int)x + 14, cardY + 13, 10, kCocoa, 0, false);
+        cardY += 40;
+    };
+    // What the lobby is playing; a few little bars jump with the music.
+    if (gLobbyPlaying && now - gNowPlayingAt < 5.0f) {
+        card(now - gNowPlayingAt, 5.0f, "NOW PLAYING", kCoral, gNowPlayingName == "Demo track" ? std::string(L("Demo track")) : gNowPlayingName);
+        const float k = std::min(1.0f, (now - gNowPlayingAt) / 0.25f);
+        for (int i = 0; i < 4 && k >= 1.0f && now - gNowPlayingAt < 4.6f; i++) {
+            const float h = 3.0f + 7.0f * std::fabs(sinf(now * (5.0f + i * 1.7f) + i)) * (0.4f + 0.6f * gScene.beat);
+            DrawRectangle(gVW - 22 + i * 3 - 6, 8 + 24 - (int)h, 2, (int)h, kCoral);
+        }
+    }
+    // News: the last notice or error, for a few seconds.
+    static std::string shown;
+    static float shownAt = -99.0f;
+    const std::string& news = !gError.empty() ? gError : gNotice;
+    if (news != shown) { shown = news; shownAt = now; }
+    if (!shown.empty()) card(now - shownAt, 5.0f, !gError.empty() ? "OOPS" : "NEWS", !gError.empty() ? kCoralLine : kPeachLine, L(shown.c_str()));
+}
+
 static void DrawFrame(double t)
 {
     if (gState == ST_HOME) {
@@ -6944,6 +7087,7 @@ static void DrawFrame(double t)
         case ST_ALBUM: DrawAlbum(); break;
         default: break;
     }
+    DrawOverlays();
 }
 
 // ---------------------------------------------------------------------------
@@ -7594,14 +7738,12 @@ int main(int argc, char** argv)
                 FilePathList files = LoadDroppedFiles();
                 if (files.count > 0 && (gState == ST_MENU || gState == ST_SONGS || gState == ST_READY || gState == ST_RESULTS)) {
                     if (PlatformIsFolder(files.paths[0])) { UseFolder(files.paths[0]); gState = ST_SONGS; }
-                    else if (files.count > 1) {   // several songs at once: a long walk
-                        gQueue.clear();
-                        for (unsigned k = 0; k < files.count && (int)gQueue.size() < kWalkMaxSongs; k++)
-                            if (!PlatformIsFolder(files.paths[k])) gQueue.push_back(files.paths[k]);
+                    else {   // songs go on the shelf, and the song list opens on them
+                        std::vector<std::string> dropped;
+                        for (unsigned k = 0; k < files.count; k++) dropped.push_back(files.paths[k]);
+                        AddSongs(dropped);
                         gState = ST_SONGS;
-                        BeginLoadWalk();
                     }
-                    else BeginLoad(files.paths[0], false);
                 }
                 UnloadDroppedFiles(files);
             }

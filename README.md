@@ -133,6 +133,8 @@ While you're in the menus, one of your songs plays, picked at random, and the wh
 
 You can also add a whole folder of music (the game keeps an eye on it for new songs), or queue up to six songs (`W`) and play them as one long walk, with the streak carrying on from one song to the next.
 
+If you just want to watch, **Watch it play** (`A`) lets the cat walk the song by itself; it earns nothing, so it never counts against your records. Songs with an odd file name can be renamed (`R`), and the mouse wheel turns the music up or down anywhere outside the song list.
+
 There are three small goals every day on the main menu, and each one pays a few fish.
 
 <p align="center">

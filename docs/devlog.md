@@ -2,6 +2,17 @@
 
 Newest entries first.
 
+## 2026-12-05: a clearer song list, and a few comforts
+
+The song list was hard to read: the cards were tilted, and the game's pixel letters don't survive being turned. The cards stand straight now and fan out on a diagonal instead, so every word is crisp, and the stack moved over so it no longer covers the menu. Every shortcut is shown next to its menu entry.
+
+A few things you asked for:
+
+- **Watch it play** (`A`): the cat walks the song by itself while you watch. It earns nothing, and the next time you press Play you're playing again.
+- **Rename** (`R`): fix a song's name right on its card. The new name stays, even after you play it.
+- **Volume on the mouse wheel**, with a little meter at the top of the screen. Over the song cards the wheel still scrolls the list.
+- **Now playing**: when a song starts in the menus, a card slides in at the top right with its name and a few bars that jump to the music. News, like a song being added, shows up there too.
+
 ## 2026-12-05: levels that follow real music
 
 The levels were tuned on simple test songs, and with real electronic music they didn't follow the drums well. I tried three NoCopyrightSounds tracks (DEAF KEV's Invincible, Different Heaven & EH!DE's My Heart and Disfigure's Blank) and drew what the game hears next to the notes it places, which showed two problems.
