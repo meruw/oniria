@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <!-- Low-poly hills from the meadow level, with the cat on the path. Used by
+       the pages through <use href="hills.svg#hills">. The colours are the
+       page's own variables (see style.css), so they follow dark mode. -->
+  <style>
+    .hb { fill: var(--hill-b); } .hb-lit { fill: var(--hill-b-lit); }
+    .hm { fill: var(--hill-m); } .hm-lit { fill: var(--hill-m-lit); }
+    .hf { fill: var(--meadow); }
+    .path { fill: var(--path); }
+    .trunk { fill: var(--trunk); }
+    .leaf-g { fill: var(--leaf-g); }
+    .leaf-p { fill: var(--leaf-p); } .leaf-p-lit { fill: var(--leaf-p-lit); }
+  </style>
+  <symbol id="hills" viewBox="0 0 1440 150" preserveAspectRatio="xMidYMax slice">
+    <polygon class="hb" points="0,74 130,42 270,66 410,30 560,60 700,38 850,62 1000,26 1150,58 1300,36 1440,62 1440,150 0,150"/>
+    <polygon class="hb-lit" points="130,42 270,66 200,92"/>
+    <polygon class="hb-lit" points="410,30 560,60 470,86"/>
+    <polygon class="hb-lit" points="1000,26 1150,58 1060,84"/>
+    <polygon class="hb-lit" points="1300,36 1440,62 1360,88"/>
+    <g class="tree">
+      <polygon class="trunk" points="226,74 232,74 232,92 226,92"/>
+      <polygon class="leaf-g" points="229,40 246,80 212,80"/>
+      <polygon class="trunk" points="1196,70 1202,70 1202,88 1196,88"/>
+      <polygon class="leaf-g" points="1199,38 1214,76 1184,76"/>
+      <polygon class="trunk" points="612,70 618,70 618,92 612,92"/>
+      <polygon class="leaf-p" points="615,44 634,54 636,74 615,82 594,74 596,54"/>
+      <polygon class="leaf-p-lit" points="615,44 634,54 615,62"/>
+      <polygon class="trunk" points="1336,74 1341,74 1341,92 1336,92"/>
+      <polygon class="leaf-p" points="1338,52 1354,60 1355,78 1338,84 1322,78 1323,60"/>
+    </g>
+    <polygon class="hm" points="0,100 170,74 330,96 520,68 720,98 900,72 1080,96 1260,76 1440,94 1440,150 0,150"/>
+    <polygon class="hm-lit" points="170,74 330,96 240,112"/>
+    <polygon class="hm-lit" points="900,72 1080,96 980,114"/>
+    <polygon class="hf" points="0,124 240,108 480,122 720,104 960,120 1200,106 1440,120 1440,150 0,150"/>
+    <polygon class="path" points="0,136 300,120 620,130 940,114 1260,126 1440,118 1440,128 1260,136 940,124 620,140 300,130 0,146"/>
+    <image href="favicon.svg" x="770" y="86" width="34" height="34"/>
+  </symbol>
+</svg>

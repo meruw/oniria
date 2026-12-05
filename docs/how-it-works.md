@@ -1,6 +1,6 @@
 # How it works
 
-This document describes the prototype as it is in the code today.
+How ONIRIA turns a song into a walk, and how it keeps everything in time, as the code does it today.
 
 ## From a file to a level
 
@@ -48,8 +48,6 @@ So the same sound always asks for the same action, and a song's patterns become 
 
 Lanes in the chart are the actions themselves; `kLaneAction` in `main.cpp` maps them through unchanged for the actions each difficulty uses. Songs with no steady beat fall back to the old way of picking notes (strongest onsets first, with a minimum gap and a density per second), but their actions are given the same way.
 
-**Measured.** The test songs are synthesized with a record of every drum hit, and `--analyze song --dump notes.tsv` writes the charts for comparing. Before this was rewritten, notes were spread over the lanes by the pitch of the sound and the mapping was reshuffled every phrase: a kick on Zoomies went to each of the four keys about a quarter of the time. Now kicks are hopped 72 to 100% of the time and snares batted 52 to 89%.
-
 ### 4b. Long notes and breathers
 
 A second pass shapes each chart once the loudness envelopes exist.
@@ -70,7 +68,7 @@ Before the charts are built the analysis looks for the pulse. The three bands' f
 - **Bars.** A coarse twelve-band spectrum is kept for every frame. The first beat of a bar is the one of four phases where the harmony changes most from the beat before, plus a little for the bass.
 - **Sections and repeats.** Each bar gets its loudness, ranked against the other bars, and a fingerprint: how much each band rose at each of its sixteen sixteenths. A bar whose fingerprint is within 0.92 (cosine) of one of the sixteen before it, at a similar loudness, repeats it.
 
-The charts are built on this grid (section 4). Note times are the grid positions, which on the demo track are 2.2 to 2.4 ms from the true ones. The tempo found is shown on the song screen, the cat's steps follow it (one step a beat, two in slow songs), the beat pulse that makes the scenery bounce gets a nudge on every beat, and faint lines across the path cross the spot of light on each beat, brighter at bar lines. Octave mistakes are possible: in the tests a 174 beats-a-minute song was tracked at 87. Bar repeats are still found and reported; with actions following the kind of sound, a repeated bar comes out the same on its own.
+The charts are built on this grid (section 4). Note times are the grid positions. The tempo found is shown on the song screen, the cat's steps follow it (one step a beat, two in slow songs), the beat pulse that makes the scenery bounce gets a nudge on every beat, and faint lines across the path cross the spot of light on each beat, brighter at bar lines. Octave mistakes are possible: a very fast song can come out at half its tempo. Bar repeats are still found and reported; with actions following the kind of sound, a repeated bar comes out the same on its own.
 
 ### 4d. The key
 
@@ -251,18 +249,3 @@ Every hit adds to a streak value (a perfect counts 1, a nice 0.6, an ok 0.3) and
 - colour: a saturation and ambient boost applied in the per-triangle lighting.
 
 A perfect hit additionally sets a short pulse that stretches the cat, nudges the camera in by under a degree and lays a faint warm glow over the frame.
-
-## Checking it without playing
-
-Two command-line modes exist for automated checks:
-
-- `oniria.exe --selftest` analyzes the demo track and prints note counts and timing error against its known grid, plus the length and level of every sound effect.
-- `oniria.exe --sfx-demo out.wav` writes sixteen perfect hits in a row, a milestone and a miss, for listening to the sounds outside the game.
-- `oniria.exe --sfx-dump folder` writes each sound effect as its own WAV, for measuring them.
-- `oniria.exe --robot log.txt --calibrate` runs the calibration screen and taps along 45 ms late on purpose; `--robot log.txt --lesson` takes the guided walk, ignoring its first part once; `--day n` pretends it is day `n` for the daily goals.
-- More `--shot` views: `calibrate` (with `--tab 0..2` for the phase), `tutorial`, `home` (with `--home 1232103` for what is placed, `--home-tab`, `--home-sel`, and `--doing n` for what the cat is doing), `timing` and `practice` (with `--human` for a simulated player who is a little late and a little loose), `album` (with `--cards` for the stamps), and `--today` for a half-finished day on the menu, `--queue n` for a long walk queued on the shelf, `--contrast`.
-- `oniria.exe --analyze song.mp3 [--verbose] [--dump notes.tsv]` prints the tempo, bars, repeats and charts found in any file (`demo` for the built-in track); `--verbose` adds every bar with its loudness and notes, and `--dump` writes every note (difficulty, time, action, hold) for comparing with known drum hits. `--selftest --verbose` does the same for the demo track's beats.
-- `oniria.exe --list-folder folder` lists the songs **+ Add a folder** would find.
-- `oniria.exe --robot log.txt --practice` practises the part that went worst twice at 75% after the walk; `--layout 0..2` and `--no-chords` play with other keys and without chords; several song files make the test a long walk.
-- `oniria.exe --robot log.txt [--diff 0..2] [song file]` is the end-to-end test. The game runs for real, with its window, its audio thread and its raw input thread, but with the master volume at zero. A second thread waits for the song screen, presses Enter, and then presses D F J K through `SendInput` at the times the chart asks for, deliberately a little early or late on some notes and skipping every twenty-fifth; a third of the way in it pauses with Esc and resumes with Enter. Keys are only sent while the game window is in front, so they cannot land in another program. When the song ends the game writes what it measured: for each note the timing that was meant, when the key was really sent and what the game measured; then totals for input, audio, clock drift, frame times, camera travel, what the walk paid and what was saved. After the song it goes back to the menu, opens the wardrobe, moves down to the first hat for sale, checks that the model is trying it on, buys it with Enter if there are fish enough, and logs the fish and what is owned before and after. It does not write the settings file.
-- `oniria.exe --shot out.png [--view menu|ready|play|pause|results|wardrobe|settings] [--at seconds] [--diff 0..2] [--scenery 0..5] [--variant 0..2] [--cat 0..6] [--hat n] [--neck n] [--back n] [--tab 0..3] [--unlock-all] [--count] [--closeup] [--size WxH] [--seq n] [--seq-step frames] [--fish n] [--xp n] [--sel n] [song file]` renders offscreen with a simulated clock, in watch mode, and saves one frame, or with `--seq` a run of frames a few steps apart (`out_0.png`, `out_1.png`, ...) for looking at motion. Without a song file it uses the demo track.

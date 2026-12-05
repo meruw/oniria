@@ -24,6 +24,10 @@
 #include <unordered_map>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -2413,6 +2417,13 @@ static WalkResult gWalk;
 
 static void StartGame();
 
+#ifdef __EMSCRIPTEN__
+// The browser build has no threads: a load runs on the page's thread, after
+// the loading screen has been drawn once.
+static struct { bool pending = false; int wait = 0; std::string path; bool demo = false; } gWebLoad;
+static void DeferLoad(const std::string& path, bool demo) { gWebLoad.pending = true; gWebLoad.wait = 2; gWebLoad.path = path; gWebLoad.demo = demo; }
+#endif
+
 static void BeginLoad(const std::string& path, bool demo)
 {
     if (gState == ST_LOADING) return;
@@ -2426,7 +2437,11 @@ static void BeginLoad(const std::string& path, bool demo)
     if (gJobTutorial) { gJob.name = "How to play"; gJob.path = kTutorialKey; }
     gState = ST_LOADING;
     if (gSim) { LoadWorker(path, demo); return; }
+#ifdef __EMSCRIPTEN__
+    DeferLoad(path, demo);
+#else
     gJob.thread = std::thread(LoadWorker, path, demo);
+#endif
 }
 
 static void BeginLoadWalk()
@@ -2441,7 +2456,11 @@ static void BeginLoadWalk()
     gJobTutorial = false;
     gState = ST_LOADING;
     if (gSim) { LoadWorker("", false); return; }
+#ifdef __EMSCRIPTEN__
+    DeferLoad(std::string(), false);
+#else
     gJob.thread = std::thread(LoadWorker, std::string(), false);
+#endif
 }
 
 static void FinishLoad()
@@ -5192,7 +5211,11 @@ static void DrawMenu()
     if (Button(leftCx + 2, by0, 64, 22, "Postcards") || Key(KEY_A)) { gState = ST_ALBUM; gBakeCards = true; }
     if (Button(leftCx + 70, by0, 64, 22, "Settings") || Key(KEY_S)) OpenSettings();
     Text(TextFormat(L("now passing: %s, %s"), L(kBiomeName[BiomeNear(gScene.worldX)]), L(kVariantName[BiomeNear(gScene.worldX)][VariantNear(gScene.worldX)])), leftCx, gVH - 30, 10, kInk);
+#ifdef __EMSCRIPTEN__
+    Text("Esc pauses", leftCx, gVH - 16, 10, kSoft);
+#else
     Text("Esc pauses  -  F11 fullscreen", leftCx, gVH - 16, 10, kSoft);
+#endif
     if (gState != ST_MENU) return;
 
     Card(shelfX, shelfY, shelfW, shelfH, kPaper, kLine);
@@ -5295,6 +5318,11 @@ static void DrawMenu()
              shelfX + shelfW / 2, by + 34, 10, tooLong ? kCoralLine : kCocoaSoft, 1, false);
         if (gState != ST_MENU) return;
     } else {
+#ifdef __EMSCRIPTEN__
+        // A web page has no song folder: the browser version plays the demo track.
+        Text("To play your own songs,", shelfX + shelfW / 2, by + 8, 10, kCocoaSoft, 1, false);
+        Text("download the game (it's free).", shelfX + shelfW / 2, by + 24, 10, kCocoaSoft, 1, false);
+#else
         const int half = (shelfW - 28 - 4) / 2;
         if (Button(shelfX + 14, by, half, 24, "+ Add a song", 1) || Key(KEY_O)) OpenSongDialog();
         if (Button(shelfX + 18 + half, by, half, 24, "+ Add a folder")) {
@@ -5303,6 +5331,7 @@ static void DrawMenu()
         }
         Text(gFolder.empty() ? "or drop files or a folder here" : TextFormat(L("keeping up with %s"), GetFileName(gFolder.c_str())), shelfX + shelfW / 2, by + 34, 10,
              kCocoaSoft, 1, false);
+#endif
     }
 
     if (gState != ST_MENU) return;   // the dialog started a load
@@ -6824,6 +6853,27 @@ static int SelfTest()
     return 0;
 }
 
+#ifdef __EMSCRIPTEN__
+// The page says whether the game has the player's attention: it is set when
+// the canvas is clicked, and cleared when the page is hidden or the player
+// clicks elsewhere. Losing it pauses at once, without waiting for a frame,
+// because a hidden page gets no frames while its audio keeps going.
+static bool gWebActive = true;
+static bool GameFocused() { return gWebActive && IsWindowFocused(); }
+extern "C" EMSCRIPTEN_KEEPALIVE void WebSetActive(int active)
+{
+    gWebActive = active != 0;
+    if (!gWebActive && gState == ST_PLAYING) {
+        gPlayer.playing.store(false);
+        gPausedAt = SongTime();
+        memset(gHeld, 0, sizeof(gHeld));
+        gState = ST_PAUSED;
+    }
+}
+#else
+static bool GameFocused() { return IsWindowFocused(); }
+#endif
+
 int main(int argc, char** argv)
 {
     // Work with the command line as UTF-8 from here on.
@@ -6849,17 +6899,17 @@ int main(int argc, char** argv)
     //                                 --practice then practises the worst part twice at 75% speed
     // --sfx-dump <folder>             writes every sound effect as its own WAV
     //                                 renders offscreen with a simulated clock and saves one frame
-    const char* shotPath = nullptr;
-    std::string songPath;
-    std::vector<std::string> songPaths;   // more than one: a long walk
-    std::string shotView = "play";
-    double shotAt = 12.0;
-    int winW = 1280, winH = 720, shotDiff = -1, shotScenery = -1, shotCat = -1, seqLeft = 0, seqStep = 2, seqIndex = 0;
-    int shotFish = -1, shotXp = -1;
-    bool robotCalibrate = false, robotLesson = false, shotToday = false;
-    int shotHomeTab = HOME_RUG, shotHomeSel = -1, shotDoing = -1, shotQueue = 0, layoutArg = -1;
-    bool noChords = false;
-    const char* robotLog = nullptr;
+    static const char* shotPath = nullptr;
+    static std::string songPath;
+    static std::vector<std::string> songPaths;   // more than one: a long walk
+    static std::string shotView = "play";
+    static double shotAt = 12.0;
+    static int winW = 1280, winH = 720, shotDiff = -1, shotScenery = -1, shotCat = -1, seqLeft = 0, seqStep = 2, seqIndex = 0;
+    static int shotFish = -1, shotXp = -1;
+    static bool robotCalibrate = false, robotLesson = false, shotToday = false;
+    static int shotHomeTab = HOME_RUG, shotHomeSel = -1, shotDoing = -1, shotQueue = 0, layoutArg = -1;
+    static bool noChords = false;
+    static const char* robotLog = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--selftest")) { for (int j = i + 1; j < argc; j++) if (!strcmp(argv[j], "--verbose")) gVerbose = true; return SelfTest(); }
         if (!strcmp(argv[i], "--analyze") && i + 1 < argc) {
@@ -6923,7 +6973,12 @@ int main(int argc, char** argv)
     gSim = shotPath != nullptr;
 
     SetTraceLogLevel(LOG_WARNING);
+#ifdef __EMSCRIPTEN__
+    winW = 960; winH = 540;   // the page scales the canvas to fit; raylib would otherwise resize it to the whole browser window
+    SetConfigFlags(FLAG_VSYNC_HINT);
+#else
     SetConfigFlags(gSim ? FLAG_WINDOW_HIDDEN : (FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE));
+#endif
     InitWindow(winW, winH, "ONIRIA");
     SetWindowMinSize(480, 360);
     SetExitKey(KEY_NULL);
@@ -6999,11 +7054,11 @@ int main(int argc, char** argv)
     // Frame pacing is done here rather than left to v-sync (which drivers can
     // switch off, letting the loop spin a whole core) or to raylib's limiter
     // (which busy-waits). The game sleeps precisely until the next frame is due.
-    int refresh = gSim ? 0 : GetMonitorRefreshRate(GetCurrentMonitor());
+    static int refresh = gSim ? 0 : GetMonitorRefreshRate(GetCurrentMonitor());
     if (refresh < 30) refresh = 60;
-    double frameStart = NowSeconds(), nextFrame = frameStart;
+    static double frameStart = NowSeconds(), nextFrame = frameStart;
 
-    int shotFrames = 0, shotHold = -1;
+    static int shotFrames = 0, shotHold = -1;
     if (gSim) {
         gCfg.watch = true;
         if (shotView == "wardrobe") gState = ST_WARDROBE;
@@ -7048,19 +7103,20 @@ int main(int argc, char** argv)
     }
     std::thread robot;
     if (gLog) robot = std::thread(robotCalibrate ? RobotCalibrate : RobotThread, GetWindowHandle());
-    const double robotStart = NowSeconds();
-    double robotDone = 0.0, slowest = 0.0, frameSum = 0.0;
-    int frameCount = 0, slowFrames = 0;
+    static const double robotStart = NowSeconds();
+    static double robotDone = 0.0, slowest = 0.0, frameSum = 0.0;
+    static int frameCount = 0, slowFrames = 0;
 
-    bool quit = false;
-    while (!quit && (gSim || !WindowShouldClose())) {
+    [[maybe_unused]] static bool quit = false;   // the browser never quits
+    // One frame of the game: run in a loop here, or once per animation frame by the browser.
+    static auto frame = []() {
         float dt = 1.0f / 60.0f;
         if (!gSim) {
             // Wait until this frame is due: up to 120 a second while playing, 60 in
             // menus, 30 when the window is in the background.
             const bool playing = gState == ST_PLAYING || gState == ST_COUNTDOWN;
             const int most = gCfg.fps == 0 ? 60 : gCfg.fps == 1 ? 120 : 240;
-            const int cap = !IsWindowFocused() ? 30 : std::min(refresh, playing ? most : 60);
+            const int cap = !GameFocused() ? 30 : std::min(refresh, playing ? most : 60);
             gPlayer.gain.store(gCfg.music / 10.0f, std::memory_order_relaxed);
             nextFrame += 1.0 / cap;
             double now = NowSeconds();
@@ -7102,14 +7158,17 @@ int main(int argc, char** argv)
         gLaneInput = gState == ST_PLAYING;
         switch (gState) {
             case ST_LOADING:
+#ifdef __EMSCRIPTEN__
+                if (gWebLoad.pending && --gWebLoad.wait <= 0) { gWebLoad.pending = false; LoadWorker(gWebLoad.path, gWebLoad.demo); }
+#endif
                 if (gJob.stage.load() == 3) FinishLoad();
                 break;
             case ST_PLAYING:
                 if (gSim) gSimTime += dt * PlayRate(); else SyncClock();
                 t = SongTime();
                 UpdatePlaying(t);
-                if (gState == ST_PLAYING && !gSim && (Key(KEY_ESCAPE) || Key(KEY_P) || !IsWindowFocused())) {
-                    if (gLog) fprintf(gLog, "pause at %.2f s (%s)\n", t, IsWindowFocused() ? "key" : "WINDOW LOST FOCUS");
+                if (gState == ST_PLAYING && !gSim && (Key(KEY_ESCAPE) || Key(KEY_P) || !GameFocused())) {
+                    if (gLog) fprintf(gLog, "pause at %.2f s (%s)\n", t, GameFocused() ? "key" : "WINDOW LOST FOCUS");
                     gPlayer.playing.store(false);
                     gPausedAt = t;
                     memset(gHeld, 0, sizeof(gHeld));
@@ -7140,7 +7199,7 @@ int main(int argc, char** argv)
                 robotDone = NowSeconds();
                 const double played = std::max(1.0, robotDone - robotStart);
                 fprintf(gLog, "\n%s\n", timedOut ? "TIMED OUT before the song ended" : "song finished");
-                if (timedOut) fprintf(gLog, "state %d, window focused: %s\n", (int)gState, IsWindowFocused() ? "yes" : "no");
+                if (timedOut) fprintf(gLog, "state %d, window focused: %s\n", (int)gState, GameFocused() ? "yes" : "no");
                 fprintf(gLog, "keys: %d sent, %d blocked (window not in front); read through %s; lane keys %s %s %s %s; chords %s; %d notes in the chart played\n",
                         gRobotSent.load(), gRobotBlocked.load(), gRawKeys ? "the raw input thread" : "per-frame polling", ActionKey(0), ActionKey(1), ActionKey(2), ActionKey(3),
                         gCfg.chords ? "on" : "off", gChart ? (int)gChart->time.size() : 0);
@@ -7211,7 +7270,7 @@ int main(int argc, char** argv)
         if (!gSim && (IsWindowMinimized() || PlatformWindowMinimized(GetWindowHandle()))) {   // nothing to show: keep the events flowing and doze
             PollInputEvents();
             PlatformSleep(0.1);
-            continue;
+            return;
         }
 
         if (gBakeCards && gState == ST_ALBUM) BakePostcards();
@@ -7261,7 +7320,12 @@ int main(int argc, char** argv)
                            Rectangle{ 0, 0, (float)(gVW * gPixel), (float)(gVH * gPixel) }, Vector2{ 0, 0 }, 0.0f, WHITE);
             EndDrawing();
         }
-    }
+    };
+#ifdef __EMSCRIPTEN__
+    emscripten_set_main_loop([] { frame(); }, 0, true);   // never returns
+#else
+    while (!quit && (gSim || !WindowShouldClose())) frame();
+#endif
 
     gRobotStop = true;
     if (robot.joinable()) robot.join();
