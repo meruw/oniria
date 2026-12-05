@@ -324,7 +324,8 @@ int PlatformPollKeys(LaneKeyEvent* out, int maxEvents)
     return n;
 }
 
-#else   // Other platforms: no native dialog or raw input yet; the game falls back to per-frame polling.
+#else   // Other platforms: no native dialog. Linux has no raw input yet and falls back to per-frame polling;
+        // the browser build reads the page's timestamped key events.
 
 #include "platform.h"
 
@@ -398,6 +399,100 @@ bool PlatformFocusWindow(void*) { return false; }
 bool PlatformSendLaneKey(void*, int, bool) { return false; }
 bool PlatformSendKey(void*, int, bool) { return false; }
 
+#ifdef __EMSCRIPTEN__
+
+// In the browser the game runs on the page's own thread, one frame per
+// animation frame, so there is nothing to sleep for.
+void PlatformSleep(double) {}
+
+// Lane keys are read from the page's key events, which carry the time the
+// browser received them on the same clock as NowSeconds() (performance.now()),
+// so presses are judged by when they happened, not by when the next frame ran.
+#include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
+
+static int  gWebLaneScan[4] = { 0x20, 0x21, 0x24, 0x25 };   // D F J K
+static bool gWebHeld[4] = {};
+static bool gWebListening = false;
+static const unsigned kWebQueueSize = 256;
+static LaneKeyEvent gWebQueue[kWebQueueSize];
+static unsigned gWebRead = 0, gWebWrite = 0;
+
+// The set-1 scan code of a key, from the DOM's physical key code, so the
+// layout-independent lane keys match the desktop game's.
+static int ScanFromCode(const char* code)
+{
+    static const struct { const char* code; int scan; } kCodes[] = {
+        { "KeyA", 0x1E }, { "KeyB", 0x30 }, { "KeyC", 0x2E }, { "KeyD", 0x20 }, { "KeyE", 0x12 }, { "KeyF", 0x21 }, { "KeyG", 0x22 },
+        { "KeyH", 0x23 }, { "KeyI", 0x17 }, { "KeyJ", 0x24 }, { "KeyK", 0x25 }, { "KeyL", 0x26 }, { "KeyM", 0x32 }, { "KeyN", 0x31 },
+        { "KeyO", 0x18 }, { "KeyP", 0x19 }, { "KeyQ", 0x10 }, { "KeyR", 0x13 }, { "KeyS", 0x1F }, { "KeyT", 0x14 }, { "KeyU", 0x16 },
+        { "KeyV", 0x2F }, { "KeyW", 0x11 }, { "KeyX", 0x2D }, { "KeyY", 0x15 }, { "KeyZ", 0x2C },
+        { "Digit1", 0x02 }, { "Digit2", 0x03 }, { "Digit3", 0x04 }, { "Digit4", 0x05 }, { "Digit5", 0x06 }, { "Digit6", 0x07 },
+        { "Digit7", 0x08 }, { "Digit8", 0x09 }, { "Digit9", 0x0A }, { "Digit0", 0x0B }, { "Minus", 0x0C }, { "Equal", 0x0D },
+        { "BracketLeft", 0x1A }, { "BracketRight", 0x1B }, { "Semicolon", 0x27 }, { "Quote", 0x28 }, { "Backquote", 0x29 },
+        { "Backslash", 0x2B }, { "Comma", 0x33 }, { "Period", 0x34 }, { "Slash", 0x35 }, { "Space", 0x39 },
+    };
+    for (const auto& c : kCodes) if (!strcmp(code, c.code)) return c.scan;
+    return -1;
+}
+
+static int LaneFromCode(const char* code)
+{
+    if (!strcmp(code, "ArrowLeft")) return 0;
+    if (!strcmp(code, "ArrowDown")) return 1;
+    if (!strcmp(code, "ArrowUp")) return 2;
+    if (!strcmp(code, "ArrowRight")) return 3;
+    const int scan = ScanFromCode(code);
+    for (int lane = 0; lane < 4; lane++) if (scan >= 0 && scan == gWebLaneScan[lane]) return lane;
+    return -1;
+}
+
+static void PushLane(int lane, bool down, double time)
+{
+    if (lane < 0 || lane > 3 || down == gWebHeld[lane]) return;   // key repeat, or a release already seen
+    gWebHeld[lane] = down;
+    if (gWebWrite - gWebRead >= kWebQueueSize) return;
+    gWebQueue[gWebWrite++ & (kWebQueueSize - 1)] = { lane, down, time };
+}
+
+static EM_BOOL OnKey(int type, const EmscriptenKeyboardEvent* e, void*)
+{
+    if (!gWebListening) return EM_FALSE;
+    // event.timeStamp is in milliseconds on the performance.now() timeline.
+    PushLane(LaneFromCode(e->code), type == EMSCRIPTEN_EVENT_KEYDOWN, e->timestamp / 1000.0);
+    return EM_FALSE;   // raylib still sees the key, for the menus
+}
+
+void PlatformSetLaneKeys(const int scanCodes[4])
+{
+    for (int lane = 0; lane < 4; lane++) gWebLaneScan[lane] = scanCodes[lane];
+}
+
+bool PlatformStartKeyInput(void*)
+{
+    emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, EM_FALSE, OnKey);
+    emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, EM_FALSE, OnKey);
+    gWebListening = true;
+    return true;
+}
+
+void PlatformStopKeyInput() { gWebListening = false; }
+
+int PlatformPollKeys(LaneKeyEvent* out, int maxEvents)
+{
+    int n = 0;
+    while (gWebRead != gWebWrite && n < maxEvents) out[n++] = gWebQueue[gWebRead++ & (kWebQueueSize - 1)];
+    return n;
+}
+
+// The page's on-screen lane buttons (for touch screens) press lanes directly.
+extern "C" EMSCRIPTEN_KEEPALIVE void WebLane(int lane, int down)
+{
+    PushLane(lane, down != 0, NowSeconds());
+}
+
+#else
+
 void PlatformSleep(double seconds)
 {
     if (seconds > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
@@ -407,5 +502,7 @@ void PlatformSetLaneKeys(const int*) {}
 bool PlatformStartKeyInput(void*) { return false; }
 void PlatformStopKeyInput() {}
 int  PlatformPollKeys(LaneKeyEvent*, int) { return 0; }
+
+#endif   // __EMSCRIPTEN__
 
 #endif

@@ -4,7 +4,7 @@ A cozy, low-poly rhythm game. Give it a song and a cat takes a walk along a path
 
 Native C++ with [raylib](https://www.raylib.com/). Open source under the MIT license.
 
-**Website:** [meruw.github.io/oniria](https://meruw.github.io/oniria/), with a tiny version you can play in the browser.
+**Website:** [meruw.github.io/oniria](https://meruw.github.io/oniria/), where the game itself can be played in the browser, with its demo track.
 
 ![The song shelf](docs/img/menu.png)
 
@@ -224,6 +224,14 @@ sh build.sh
 
 All the game code is shared, but the timestamped keyboard input and the file dialog exist only on Windows (`src/platform_win.cpp` holds them next to plain fallbacks). On Linux keys are read once a frame, and songs are opened by dropping a file on the window or passing its path on the command line.
 
+**Browser.** With the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) active (`em++` on the path), `curl` and `unzip`:
+
+```sh
+sh build_web.sh
+```
+
+This fetches raylib's WebAssembly release into `third_party/` and writes `build/web/oniria.js` and `oniria.wasm` (about 1.1 MB together). The website's workflow runs it and serves the result from `play/`. The browser build is the same game with its demo track only: a web page has no file dialog or song folder, and nothing is saved between visits. It runs one frame per animation frame instead of its own loop, loads songs on the page's thread instead of a worker thread, and stamps lane keys with the time the browser received them.
+
 ## How it works
 
 Short version:
@@ -289,6 +297,7 @@ src/platform_win.cpp  file and folder dialogs, raw keyboard input
 src/flac.cpp          FLAC decoding (dr_flac)
 src/strings_es.h      the Spanish text, looked up by the English wording
 build.bat, build.sh   Windows and Linux builds
+build_web.sh          browser build (Emscripten)
 .github/workflows/    automatic builds and releases
 scripts/              dependency download
 docs/                 design notes and devlog

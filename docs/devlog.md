@@ -2,6 +2,16 @@
 
 Newest entries first.
 
+## 2026-12-03: the real game in the browser
+
+The little toy on the website is gone; the website now runs the game itself. `build_web.sh` compiles the same source with Emscripten against raylib's WebAssembly release (about 1.1 MB, fetched only when the visitor presses Start). Three things had to change, all behind `__EMSCRIPTEN__`: the main loop became a function the browser calls once per animation frame, songs load on the page's thread (there are no threads) one frame after the loading screen is drawn, and the lane keys come from the page's key events, which carry the time the browser received them on the same clock as the game's. The page hands the keyboard to the game only after a click on it, and takes it back, pausing the game, on a click elsewhere, when the page is hidden or when the game scrolls out of view. On touch screens four lane buttons appear under it. The song shelf says that your own songs need the downloaded game.
+
+The desktop build is unchanged in behaviour: its self-test and end-to-end run pass as before (85 presses, 0.36 ms from when they were sent on average, 120 frames a second, none over 20 ms).
+
+The title's O on the website is now drawn on the font's own grid with two cat ears joined to its outline, instead of ears laid over the letter.
+
+**Not verified:** the browser build was played in headless Chrome with simulated keys (menus, the song screen and a walk all work), but not by a person, not with sound heard, and not on a phone; whether touch works the menus is unknown.
+
 ## 2026-12-02: a website
 
 The game has a home page now, in `site/`, published to GitHub Pages by `.github/workflows/pages.yml` (which copies the screenshots from `docs/img` next to it). It uses the game's own colours (cream paper, cocoa ink, coral, one colour per action), its pixel lettering for headings, cat ears on every title and card, and turns into the evening sky in dark mode. At the top there is a tiny playable version: one endless little song synthesized with the Web Audio API, with a chart written to match it, so the kick is a log, the snare is yarn, the open hi-hat is a butterfly and each phrase opens with a bell. Presses are judged against the audio clock through `getOutputTimestamp`, with the game's own windows and pentatonic hit sounds. Adding `?watch` to the address lets the cat play by itself.

@@ -136,13 +136,6 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
 .band::after { bottom: -23px; transform: scaleY(-1); }
 
 .h { font-size: clamp(30px, 4.6vw, 46px); text-align: center; margin: 0 0 12px; position: relative; }
-.h-ears { display: block; width: 64px; height: 22px; margin: 0 auto 6px; position: relative; }
-.h-ears::before, .h-ears::after {
-  content: ""; position: absolute; bottom: 0; width: 0; height: 0;
-  border-left: 13px solid transparent; border-right: 13px solid transparent; border-bottom: 22px solid var(--coral);
-}
-.h-ears::before { left: 2px; transform: rotate(-12deg); }
-.h-ears::after { right: 2px; transform: rotate(12deg); }
 .sub { max-width: 720px; margin: 0 auto 36px; text-align: center; color: var(--ink-soft); font-size: 18px; }
 .tiny { font-size: 15px; color: var(--ink-soft); }
 .center { text-align: center; }
@@ -177,13 +170,6 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
   display: grid; grid-template-columns: 1fr 1.1fr; gap: clamp(24px, 4vw, 56px); align-items: center;
   padding: clamp(32px, 6vw, 72px) clamp(16px, 4vw, 40px) 40px;
 }
-.pill {
-  display: inline-block; margin: 0 0 12px; padding: 4px 14px; border-radius: 999px;
-  background: var(--pink-band); color: var(--coral-deep); font-weight: 800; font-size: 14px;
-  border: 2px dashed var(--coral);
-}
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .pill { color: #ffc2cc; } }
-:root[data-theme="dark"] .pill { color: #ffc2cc; }
 .title {
   font-size: clamp(64px, 11vw, 124px); margin: 0; letter-spacing: 4px; position: relative; display: inline-block;
   color: var(--paper);
@@ -191,13 +177,16 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
   paint-order: stroke fill;
   text-shadow: 5px 6px 0 var(--coral);
 }
-.ears { position: absolute; left: .07em; top: -.05em; width: .9em; height: .3em; }
-.ears::before, .ears::after {
-  content: ""; position: absolute; bottom: 0; width: 0; height: 0;
-  border-left: .13em solid transparent; border-right: .13em solid transparent; border-bottom: .26em solid var(--ink);
+/* The O is redrawn on the font's own grid (Pixelify Sans, 400 units to the
+   em, pen origin at x 0, baseline at y 255), with two cat ears rising from its
+   top corners. It copies the lettering's fill, outline and
+   shadow so it reads as part of the word. */
+.title .o {
+  width: .6025em; height: .9275em; vertical-align: -.01em; margin-right: 4px; overflow: visible;
+  filter: drop-shadow(3.5px 4.5px 0 var(--coral));   /* the text shadow starts at the fill, inside the 3px outline */
 }
-.ears::before { left: .02em; transform: rotate(-10deg); }
-.ears::after { right: .14em; transform: rotate(10deg); }
+.o-body { fill: var(--paper); stroke: var(--ink); stroke-width: 3px; vector-effect: non-scaling-stroke; paint-order: stroke fill; stroke-linejoin: miter; }
+.o-ear { fill: var(--coral); }
 .tagline { font: 700 clamp(20px, 2.6vw, 28px) "Pixelify Sans", sans-serif; color: var(--coral-deep); margin: 4px 0 14px; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tagline { color: #ffb3c0; } }
 :root[data-theme="dark"] .tagline { color: #ffb3c0; }
@@ -235,27 +224,43 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
 }
 .wave { height: 10px; }
 
-/* ---------- Toy ---------- */
-.toy {
-  position: relative; max-width: 960px; margin: 0 auto; background: var(--paper);
-  border: 3px solid var(--line); border-radius: 28px; box-shadow: var(--shadow); padding: 12px; overflow: hidden;
+/* ---------- The game in the page ---------- */
+.game {
+  position: relative; max-width: 984px; margin: 0 auto; background: var(--paper);
+  border: 3px solid var(--line); border-radius: 28px; box-shadow: var(--shadow); padding: 12px;
 }
-.toy canvas { width: 100%; height: auto; display: block; border-radius: 18px; background: #bfe6c8; touch-action: manipulation; }
-.toy-hud {
-  position: absolute; top: 22px; left: 26px; right: 26px; display: flex; gap: 18px; align-items: center;
-  font: 700 18px "Pixelify Sans", sans-serif; color: #5c4048; pointer-events: none;
+.game-screen {
+  position: relative; border-radius: 18px; overflow: hidden; aspect-ratio: 16 / 9;
+  background: #2a2030 url(img/menu.png) center / cover no-repeat;
 }
-.toy-hud b { color: var(--coral-deep); }
-.judge { margin-left: auto; font-size: 22px; min-height: 1em; }
-.toy-start {
-  position: absolute; left: 50%; top: calc(12px + (100% - 24px - 84px) / 2); transform: translate(-50%, -50%);
+.game canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+.game:not(.running) canvas { visibility: hidden; }
+.game.running .game-screen { background: #2a2030; }
+.game.active { border-color: var(--coral); }
+.game-screen:fullscreen { border-radius: 0; aspect-ratio: auto; }
+.game-screen:fullscreen canvas { object-fit: contain; }
+.game-start {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   display: inline-flex; align-items: center; gap: 10px;
   padding: 16px 28px; border-radius: 999px; border: 0; cursor: pointer;
   background: var(--coral); color: #fff; font: 800 19px "Nunito", sans-serif; box-shadow: 0 5px 0 var(--coral-deep);
-  animation: pulse 1.6s ease-in-out infinite;
 }
-.toy-start small { font-weight: 700; opacity: .85; }
-.toy-start[hidden] { display: none; }
+.game-start small { font-weight: 700; opacity: .85; }
+.game-start[hidden], .game-status[hidden] { display: none; }
+.game-status {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0;
+  padding: 10px 20px; border-radius: 999px; background: rgba(42, 32, 48, .8); color: #fff; font-weight: 800;
+}
+.game-bar { display: flex; align-items: center; gap: 12px; padding: 10px 6px 0; font-size: 15px; color: var(--ink-soft); }
+.game-hint { flex: 1; }
+.btn-mini {
+  border: 2px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 999px;
+  padding: 6px 14px; font: 800 14px "Nunito", sans-serif; cursor: pointer;
+}
+.btn-mini[hidden] { display: none; }
+/* Lane buttons only for touch screens, once the game runs. */
+.game .toy-keys { display: none; }
+@media (pointer: coarse) { .game.running .toy-keys { display: grid; } }
 .toy-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
 .k {
   border: 3px solid var(--ink); border-radius: 16px; padding: 10px 4px; cursor: pointer;
@@ -270,11 +275,9 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
 .k-swat { background: var(--swat); }
 .k-ring { background: var(--ring); }
 @media (max-width: 560px) {
-  .toy { padding: 8px; border-radius: 20px; }
-  .toy-hud { top: 14px; left: 18px; right: 18px; font-size: 14px; gap: 10px; }
-  .judge { font-size: 16px; }
-  .toy-start { padding: 12px 18px; font-size: 16px; top: calc(8px + (100% - 16px - 78px) / 2); }
-  .toy-start small { display: none; }
+  .game { padding: 8px; border-radius: 20px; }
+  .game-start { padding: 12px 18px; font-size: 16px; }
+  .game-start small { display: none; }
   .k { padding: 8px 2px; font-size: 13px; }
 }
 
@@ -412,7 +415,6 @@ pre { background: var(--bg-2); border: 2px dashed var(--line); border-radius: 14
   html { scroll-behavior: auto; }
 }
 
-.judge.pop { animation: pop .28s ease-out; }
 @keyframes pop { 0% { scale: 1.5; } 100% { scale: 1; } }
 
 /* The wardrobe and room screenshots have a menu on the right: show the cat. */

@@ -1,12 +1,13 @@
 name: pages
 
 # Publishes the website in site/ to GitHub Pages, with the screenshots from
-# docs/img copied in next to it, whenever either changes on main.
+# docs/img copied in next to it and the browser build of the game (made by
+# build_web.sh with Emscripten) in play/, whenever any of them changes on main.
 
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'docs/img/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'docs/img/**', 'src/**', 'build_web.sh', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -23,11 +24,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.1
+      - name: Build the game for the browser
+        run: sh build_web.sh
       - name: Assemble the site
         run: |
           mkdir -p _site
           cp -r site/. _site/
           cp -r docs/img _site/img
+          mkdir -p _site/play
+          cp build/web/oniria.js build/web/oniria.wasm _site/play/
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
