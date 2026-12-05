@@ -41,6 +41,15 @@ struct SongAnalysis {
     double duration  = 0.0;
 };
 
+// For checking charts against the music (--analyze --dump-flux): when this
+// points somewhere, AnalyzeSong also fills in what it measured.
+struct AnalysisDebug {
+    double frameSec = 0.0, timeOffset = 0.0;
+    std::vector<float> flux[3];        // per frame, how much each band rose, against what is typical at an onset in this song
+    std::vector<float> candTime, candStrength, candV[3];   // every onset candidate and its band profile
+};
+extern AnalysisDebug* gAnalysisDebug;
+
 // `pcm` is interleaved 16-bit audio. Returns false if the audio is too short to analyze.
 bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate, SongAnalysis& out);
 

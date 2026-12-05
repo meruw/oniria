@@ -42,12 +42,12 @@ void AddTone(std::vector<float>& out, double start, double freq, double gain, co
     }
 }
 
-// Rounds off the top end, adds a quiet two-tap echo, and levels the result.
-void Finish(std::vector<float>& s)
+// Rounds off the top end (unless `bright`), adds a quiet two-tap echo, and levels the result.
+void Finish(std::vector<float>& s, bool bright = false)
 {
     // One-pole low-pass around 5.5 kHz: keeps the body, drops the fizz.
     float lp = 0.0f;
-    for (float& v : s) { lp += (v - lp) * 0.51f; v = lp; }
+    if (!bright) for (float& v : s) { lp += (v - lp) * 0.51f; v = lp; }
 
     // Echo taps are filtered darker than the direct sound so they sit behind it.
     const std::vector<float> dry = s;
@@ -83,8 +83,8 @@ void BuildSfx(std::vector<float> out[SFX_COUNT])
 {
     // Hop: a marimba bar with a little body thump under it.
     out[SFX_HOP] = Buffer(1.0);
-    AddTone(out[SFX_HOP], 0.0, kC4, 1.0, kMarimba, 3);
-    AddTone(out[SFX_HOP], 0.0, 92.0, 0.3, kThump, 1, 0.002);
+    AddTone(out[SFX_HOP], 0.0, kC4, 1.0, kMarimba, 3, 0.0015);
+    AddTone(out[SFX_HOP], 0.0, 92.0, 0.45, kThump, 1, 0.001);
 
     // Bat: a sine that slides up into its note, like a drop landing in water.
     out[SFX_BAT] = Buffer(0.8);
@@ -96,17 +96,17 @@ void BuildSfx(std::vector<float> out[SFX_COUNT])
             const double f = kC4 * (0.70 + 0.30 * (1.0 - std::exp(-t * 38.0)));
             phase += kTau * f / kSfxRate;
             const double v = std::sin(phase) * std::exp(-t * 10.0) + 0.16 * std::sin(2.0 * phase) * std::exp(-t * 18.0);
-            s[i] = (float)(v * (1.0 - std::exp(-t / 0.003)));
+            s[i] = (float)(v * (1.0 - std::exp(-t / 0.0012)));
         }
     }
 
     // Swat: a kalimba tine an octave up.
     out[SFX_SWAT] = Buffer(1.2);
-    AddTone(out[SFX_SWAT], 0.0, kC5, 1.0, kKalimba, 3, 0.003);
+    AddTone(out[SFX_SWAT], 0.0, kC5, 1.0, kKalimba, 3, 0.0012);
 
     // Ring: a small bell with two slightly detuned fundamentals, for a slow warm shimmer.
     out[SFX_RING] = Buffer(2.0);
-    AddTone(out[SFX_RING], 0.0, kC5, 1.0, kBell, 5, 0.005);
+    AddTone(out[SFX_RING], 0.0, kC5, 1.0, kBell, 5, 0.002);
 
     // Twinkle: two music-box notes, a fifth then the octave.
     out[SFX_TWINKLE] = Buffer(1.1);
@@ -160,7 +160,37 @@ void BuildSfx(std::vector<float> out[SFX_COUNT])
         }
     }
 
-    for (int i = 0; i < SFX_COUNT; i++) Finish(out[i]);
+    // Snap: a woodblock "tok" with a bright click on top, all over in a few hundredths of a second.
+    out[SFX_SNAP] = Buffer(0.12);
+    {
+        std::vector<float>& s = out[SFX_SNAP];
+        uint32_t seed = 4242u;
+        float hp = 0.0f, prev = 0.0f;
+        double phase = 0.0;
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate;
+            seed = seed * 1664525u + 1013904223u;
+            const float noise = (float)(seed >> 8) * (2.0f / 16777216.0f) - 1.0f;
+            hp = 0.6f * (hp + noise - prev);   // a rough high-pass: the click is all top end
+            prev = noise;
+            phase += kTau * (1650.0 + 500.0 * std::exp(-t * 300.0)) / kSfxRate;
+            s[i] = (float)(0.9 * hp * std::exp(-t * 260.0) + 0.8 * std::sin(phase) * std::exp(-t * 75.0) + 0.35 * std::sin(phase * 0.5) * std::exp(-t * 55.0));
+        }
+    }
+
+    // Tap: a muted, low little "tuk" for a key pressed with nothing in reach.
+    out[SFX_TAP] = Buffer(0.12);
+    {
+        std::vector<float>& s = out[SFX_TAP];
+        double phase = 0.0;
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate;
+            phase += kTau * (420.0 + 180.0 * std::exp(-t * 200.0)) / kSfxRate;
+            s[i] = (float)(std::sin(phase) * std::exp(-t * 70.0) * (1.0 - std::exp(-t / 0.0008)));
+        }
+    }
+
+    for (int i = 0; i < SFX_COUNT; i++) Finish(out[i], i == SFX_SNAP || i == SFX_TAP);
 }
 
 float SfxStreakSemitones(int streak)
@@ -193,7 +223,7 @@ bool WriteWav(const char* path, const std::vector<float>& samples)
 
 bool WriteSfxFiles(const char* folder)
 {
-    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr" };
+    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap" };
     std::vector<float> sfx[SFX_COUNT];
     BuildSfx(sfx);
     bool ok = true;
@@ -228,6 +258,7 @@ bool WriteSfxDemo(const char* path)
         const double at = 0.3 + n * 0.32;
         const float semis = SfxStreakSemitones(n + 1);
         play(n % 4, at, semis, 0.55f);
+        play(SFX_SNAP, at, (float)(n % 4) * 2.0f - 3.0f, 0.3f);
         play(SFX_TWINKLE, at, semis, 0.22f);
     }
     play(SFX_MILESTONE, 5.7, 0.0f, 0.4f);

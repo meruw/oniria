@@ -8,6 +8,8 @@
 #include <set>
 #include <unordered_map>
 
+AnalysisDebug* gAnalysisDebug = nullptr;
+
 namespace {
 
 const double kTwoPi = 6.283185307179586;
@@ -156,6 +158,21 @@ void TrackBeats(const std::vector<float>& onset, double frameSec,
     int bestLag = minLag;
     for (int lag = minLag; lag <= maxLag; lag++)
         if (tempoScore(lag) > tempoScore(bestLag)) bestLag = lag;
+    // The preference for 120 is there to choose between a tempo and its double
+    // or half, but it can also pick a tempo two thirds or four thirds of the
+    // true one (drum and bass at 174 also repeats every 1.5 beats, which is 116).
+    // When the music itself repeats clearly better at one of those, it wins.
+    {
+        auto raw = [&](int lag) { return ac[(size_t)lag] + 0.5 * ac[(size_t)lag * 2]; };
+        const double here = raw(bestLag);
+        int pick = bestLag;
+        for (double f : { 2.0 / 3.0, 4.0 / 3.0 }) {
+            const int c = (int)std::lround(bestLag * f);
+            for (int lag = std::max(minLag, c - 1); lag <= std::min(maxLag, c + 1); lag++)
+                if (raw(lag) > 1.08 * here && (pick == bestLag || tempoScore(lag) > tempoScore(pick))) pick = lag;
+        }
+        bestLag = pick;
+    }
     double period = bestLag;
     if (bestLag > minLag && bestLag < maxLag) {
         const double a = tempoScore(bestLag - 1), b = tempoScore(bestLag), c = tempoScore(bestLag + 1);
@@ -219,6 +236,8 @@ struct Bands {
     const std::vector<float>* flux[3] = {};
     float mean[3] = { 1, 1, 1 };   // each band's average flux
     float ref[3] = { 1, 1, 1 };    // each band's typical strength at an onset (median over all candidates)
+    // What makes a thump in this song, and a crack (see SoundClass and the end of AnalyzeSong).
+    float thumpLow = 2.0f, thumpRatio = 1.6f, crackMid = 2.0f;
     double frameSec = 0.008, timeOffset = 0.0;
     size_t frames = 0;
 
@@ -234,14 +253,17 @@ struct Bands {
 };
 
 // What a note's sound mostly is, from how much each band rose against what is
-// typical for this song: 0 a thump (kick drum, a deep bass note: strong lows
-// well above the mids), 1 a crack (snare, clap, a struck chord: strong mids;
+// typical for this song: 0 a thump (kick drum, a deep bass note: strong lows,
+// high against the mids), 1 a crack (snare, clap, a struck chord: strong mids;
 // a snare on top of a kick counts as a crack), 2 something light (hi-hats,
-// soft notes, anything quieter than the typical onset).
-int SoundClass(const float v[3])
+// soft notes, anything quieter than the typical onset). The thresholds are the
+// song's own: in a sparse mix a kick is mostly lows, but in a dense modern mix
+// every drum hit rises across all three bands and a kick is simply the hit
+// with more low end than this song's typical hit.
+int SoundClass(const float v[3], const Bands& b)
 {
-    if (v[0] >= 2.0f && v[0] >= 1.6f * v[1]) return 0;
-    if (v[1] >= 2.0f && v[1] >= 0.6f * v[0]) return 1;
+    if (v[0] >= b.thumpLow && v[0] >= b.thumpRatio * v[1]) return 0;
+    if (v[1] >= b.crackMid && v[1] >= 0.6f * v[0]) return 1;
     return 2;
 }
 
@@ -272,7 +294,7 @@ void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int di
     std::vector<std::array<float, 3>> prof(n);
     for (size_t i = 0; i < n; i++) {
         bands.At(picked[i].frame, prof[i].data());
-        action[i] = ActionFor(SoundClass(prof[i].data()), diff, prof[i].data());
+        action[i] = ActionFor(SoundClass(prof[i].data(), bands), diff, prof[i].data());
     }
     // Bells ring in each four-bar phrase on Zoomies: with the thump when the
     // phrase opens on one (as two at once, below), in place of the note otherwise.
@@ -334,27 +356,51 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
     while (down0 < nb && std::fabs(beats[(size_t)down0] - song.bars[0]) > 1e-6) down0++;
 
     // Snap onsets to the grid; the strongest one wins each grid position.
-    struct Slot { int beat, sub; float strength; int cand; };   // sub: 0..3 sixteenths, 4 and 5 the triplet eighths
+    // sub: 0..3 the sixteenths, 4 and 5 the triplet eighths (1/3, 2/3), and 6
+    // and 7 the swung sixteenths (1/6, 5/6), where a song with swing puts its
+    // off-beat sixteenths.
+    struct Slot { int beat, sub; float strength; int cand; };
+    // Triplet slots only for a song that uses them, and swung slots only for a
+    // song that swings: enough onsets near 1/3 and 2/3 of the beat (or 1/6 and
+    // 5/6) against those on the straight off-beat sixteenths. A straight song
+    // then cannot have a stray onset pulled onto a triplet.
+    bool swing = false, triplets = false;
+    {
+        int swung = 0, straight = 0, trip = 0;
+        for (const Candidate& cand : cands) {
+            if (cand.strength < 1.4f) continue;
+            const double t = cand.frame * bands.frameSec + bands.timeOffset;
+            const int i = (int)(std::upper_bound(beats.begin(), beats.end(), t) - beats.begin()) - 1;
+            if (i < 0 || i + 1 >= nb) continue;
+            const double period = beats[(size_t)i + 1] - beats[(size_t)i], ph = (t - beats[(size_t)i]) / period, tol = std::min(0.025, period * 0.05);
+            if (std::fabs(ph - 0.25) * period < tol || std::fabs(ph - 0.75) * period < tol) straight++;
+            else if (std::fabs(ph - 1.0 / 3.0) * period < tol || std::fabs(ph - 2.0 / 3.0) * period < tol) trip++;
+            else if (std::fabs(ph - 1.0 / 6.0) * period < tol || std::fabs(ph - 5.0 / 6.0) * period < tol) swung++;
+        }
+        swing = swung >= 16 && swung > straight;
+        triplets = swing || (trip >= 16 && trip * 2 > straight);
+    }
     std::unordered_map<int, Slot> slots;
     for (size_t c = 0; c < cands.size(); c++) {
         const double t = cands[c].frame * bands.frameSec + bands.timeOffset;
         const int i = (int)(std::upper_bound(beats.begin(), beats.end(), t) - beats.begin()) - 1;
         if (i < 0 || i + 1 >= nb) continue;
         const double period = beats[(size_t)i + 1] - beats[(size_t)i], ph = (t - beats[(size_t)i]) / period;
-        const int q = (int)std::lround(ph * 4.0), r = (int)std::lround(ph * 3.0);
-        const double dq = std::fabs(ph - q / 4.0) * period, dr = std::fabs(ph - r / 3.0) * period;
+        const int q = (int)std::lround(ph * 4.0), r = triplets ? (int)std::lround(ph * 3.0) : 0, x = swing ? (int)std::lround(ph * 6.0) : 0;
+        const double dq = std::fabs(ph - q / 4.0) * period, dr = std::fabs(ph - r / 3.0) * period, dx = std::fabs(ph - x / 6.0) * period;
         int beat = i, sub;
         double dist;
-        if (r == 1 || r == 2 ? dq <= dr : true) { sub = q; dist = dq; if (sub == 4) { beat++; sub = 0; } }
-        else { sub = 3 + r; dist = dr; }
+        if ((r == 1 || r == 2) && dr < dq && (x != 1 && x != 5 ? true : dr <= dx)) { sub = 3 + r; dist = dr; }
+        else if ((x == 1 || x == 5) && dx < dq) { sub = x == 1 ? 6 : 7; dist = dx; }
+        else { sub = q; dist = dq; if (sub == 4) { beat++; sub = 0; } }
         if (dist > std::min(0.04, period * 0.09)) continue;   // between grid lines: not part of the rhythm
-        const int key = beat * 6 + sub;
+        const int key = beat * 8 + sub;
         auto it = slots.find(key);
         if (it == slots.end() || cands[c].strength > it->second.strength) slots[key] = Slot{ beat, sub, cands[c].strength, (int)c };
     }
     auto slotTime = [&](const Slot& sl) {
         const double a = beats[(size_t)sl.beat], b = sl.beat + 1 < nb ? beats[(size_t)sl.beat + 1] : a + (a - beats[(size_t)sl.beat - 1]);
-        return a + (b - a) * (sl.sub < 4 ? sl.sub / 4.0 : (sl.sub - 3) / 3.0);
+        return a + (b - a) * (sl.sub < 4 ? sl.sub / 4.0 : sl.sub < 6 ? (sl.sub - 3) / 3.0 : sl.sub == 6 ? 1.0 / 6.0 : 5.0 / 6.0);
     };
     auto allowed = [&](const Slot& sl) {
         const double period = sl.beat + 1 < nb ? beats[(size_t)sl.beat + 1] - beats[(size_t)sl.beat] : 0.5;
@@ -367,7 +413,7 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
             const int k = ((sl.beat - down0) % 4 + 4) % 4;
             return k == 0 ? 1.0f : k == 2 ? 0.88f : 0.84f;
         }
-        return sl.sub == 2 ? 0.62f : sl.sub >= 4 ? 0.55f : 0.42f;
+        return sl.sub == 2 ? 0.62f : sl.sub >= 6 ? 0.45f : sl.sub >= 4 ? 0.55f : 0.42f;
     };
     auto barOf = [&](int beat) { return beat >= down0 ? (beat - down0) / 4 : -1; };
 
@@ -404,7 +450,7 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
         for (size_t k = 0; k < list.size(); k++) {
             float v[3];
             bands.At(cands[(size_t)list[k].cand].frame, v);
-            kind[k] = SoundClass(v);
+            kind[k] = SoundClass(v, bands);
             base[k] = std::pow(list[k].strength, 0.7f) * metric(list[k]);
         }
         std::vector<uint8_t> used(list.size(), 0);
@@ -881,6 +927,39 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
             for (int b = 0; b < 3; b++) at[b].push_back(v[b]);
         }
         for (int b = 0; b < 3; b++) bands.ref[b] = std::max(1e-3f, Percentile(at[b], 0.5));
+        // What a thump is in this song: among the clear hits (where the mids or
+        // highs rose well), one with more low end than most. The old fixed values
+        // are the ceiling, so a sparse mix with lows-only kicks keeps working as
+        // it did. Cracks keep their fixed threshold, so hi-hats stay light.
+        std::vector<float> lowOf, ratioOf;
+        for (const Candidate& c : cands) {
+            if (c.strength < 1.4f) continue;
+            float v[3];
+            bands.At(c.frame, v);
+            if (std::max(v[1], v[2]) < 1.2f && v[0] < 2.0f) continue;
+            lowOf.push_back(v[0]);
+            ratioOf.push_back(v[0] / std::max(v[1], 0.05f));
+        }
+        if (lowOf.size() >= 32) {
+            bands.thumpLow = std::clamp(Percentile(lowOf, 0.5), 1.0f, 2.0f);
+            bands.thumpRatio = std::clamp(Percentile(ratioOf, 0.6), 0.55f, 1.6f);
+        }
+    }
+    if (gAnalysisDebug) {
+        AnalysisDebug& dbg = *gAnalysisDebug;
+        dbg.frameSec = frameSec;
+        dbg.timeOffset = noteOffset;
+        for (int b = 0; b < 3; b++) {
+            dbg.flux[b].resize(nf);
+            for (size_t i = 0; i < nf; i++) dbg.flux[b][i] = flux[b][i] / bands.mean[b] / bands.ref[b];
+        }
+        for (const Candidate& cand : cands) {
+            float v[3];
+            bands.At(cand.frame, v);
+            dbg.candTime.push_back((float)(cand.frame * frameSec + noteOffset));
+            dbg.candStrength.push_back(cand.strength);
+            for (int b = 0; b < 3; b++) dbg.candV[b].push_back(v[b]);
+        }
     }
     for (int d = 0; d < DIFF_COUNT; d++)
         BuildChart(cands, grid, bands, frameSec, noteOffset, out.duration, d, out.charts[d]);

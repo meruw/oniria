@@ -2,6 +2,24 @@
 
 Newest entries first.
 
+## 2026-12-05: levels that follow real music
+
+The levels were tuned on simple test songs, and with real electronic music they didn't follow the drums well. I tried three NoCopyrightSounds tracks (DEAF KEV's Invincible, Different Heaven & EH!DE's My Heart and Disfigure's Blank) and drew what the game hears next to the notes it places, which showed two problems.
+
+In a dense modern mix every drum hit rises in the lows, the mids and the highs at once, so the game hardly ever recognised a kick drum: My Heart got 18 logs on Playful and nearly everything else became yarn. Now a kick is simply a hit with more low end than that song's typical hit, so the kicks are logs again (around a hundred or more per song on Playful) while the old test songs play exactly as before.
+
+Invincible also swings: half of its off-beat kicks land a little late, where the game had no place for a note, so they were thrown away. Songs that swing now get those places on the beat grid, and songs that don't can no longer have a stray sound pulled onto a triplet.
+
+Three more tracks (Rameses B's Story, Rival x Cadmium's Seasons and Lost Sky's Dreams) turned up one more thing: Story is drum and bass at 174, and the game thought it was 116. That kind of beat also repeats every one and a half beats, and the game's soft preference for tempos near 120 tipped it the wrong way, so every note sat off the drums. Now, when the music clearly repeats better at a tempo a half or a third away, that one wins, and Story's snares land right on its grid.
+
+## 2026-12-05: hits you can feel
+
+Pressing a key felt soft, so this round was all about making it land. Every hit now has a crisp little wooden snap under its instrument, tuned differently for each action, and the instruments themselves strike sharper. Pressing a key when there's nothing to hit gives a soft tap instead of silence, so the keyboard always answers. The sound also reaches you sooner: the game now hands sound to your speakers in much smaller pieces.
+
+You can see it too. Whatever you hit flashes with light, the camera kicks a bit harder (still following the motion setting), the keys at the bottom of the screen sink and light up in their colour when you press them, and PURRFECT bounces when it pops up.
+
+Two fixes on the way: the purr at home had been playing at zero volume all along, and tree tops no longer float off their trunks when they dance to the music.
+
 ## 2026-12-05: music in the menus, and straight into the walk
 <!-- picture: menu.png -->
 

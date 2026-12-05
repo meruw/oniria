@@ -568,7 +568,7 @@ static bool Key(int key) { return gState == gFrameState && (IsKeyPressed(key) ||
 // Queues a sound effect. `semitones` shifts its pitch; `gain` is relative to the sound's own level.
 static void PlaySfx(int sound, float semitones = 0.0f, float gain = 1.0f)
 {
-    static const float kLevel[SFX_COUNT] = { 0.9f, 0.8f, 0.7f, 0.65f, 0.4f, 0.4f, 0.6f, 0.35f };
+    static const float kLevel[SFX_COUNT] = { 0.9f, 0.8f, 0.7f, 0.65f, 0.4f, 0.4f, 0.6f, 0.35f, 0.5f, 0.55f, 0.3f };   // ...purr, snap, tap
     if (gSim || gCfg.sfx <= 0 || gSfxData[sound].empty()) return;
     const unsigned w = gSfxWrite.load(std::memory_order_relaxed);
     if (w - gSfxRead.load(std::memory_order_acquire) >= 64) return;
@@ -2951,15 +2951,19 @@ static void Judge(int note, double error, double t)
     // Each action has its own instrument, and the note climbs with the streak.
     const float semitones = HitPitch(SfxStreakSemitones(gCombo));
     PlaySfx(SFX_HOP + action, semitones, j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.75f : 0.5f);
+    // Under it, a crisp snap tuned a little differently for each action: what makes a press feel like it landed.
+    static const float kSnapPitch[ACT_COUNT] = { -4.0f, 0.0f, 5.0f, 2.0f };
+    PlaySfx(SFX_SNAP, kSnapPitch[action], j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.8f : 0.6f);
 
     // The camera answers each action differently: it bounces with a hop,
     // lunges with a bat, tips with a swat and sways with a bell.
     gRig.flip = -gRig.flip;
+    const float kick = 1.5f * power;
     switch (action) {
-        case ACT_HOP:  KickCamera(0.0f, 2.4f * power, 0.0f, -7.0f * power); break;
-        case ACT_BAT:  KickCamera(2.8f * power, 0.0f, 0.0f, 17.0f * power); break;
-        case ACT_SWAT: KickCamera(0.0f, 1.6f * power, 0.3f * power * gRig.flip, 9.0f * power); break;
-        case ACT_RING: KickCamera(0.0f, 0.0f, 0.5f * power * gRig.flip, 11.0f * power); break;
+        case ACT_HOP:  KickCamera(0.0f, 2.4f * kick, 0.0f, -7.0f * kick); break;
+        case ACT_BAT:  KickCamera(2.8f * kick, 0.0f, 0.0f, 17.0f * kick); break;
+        case ACT_SWAT: KickCamera(0.0f, 1.6f * kick, 0.3f * kick * gRig.flip, 9.0f * kick); break;
+        case ACT_RING: KickCamera(0.0f, 0.0f, 0.5f * kick * gRig.flip, 11.0f * kick); break;
     }
 
     // On screen: a burst of streaks, a ring bursting towards the camera, glowing edges.
@@ -3040,6 +3044,8 @@ static void Press(int action, double t)
         Judge(i, d, t);
         return;
     }
+    static const float kTapPitch[ACT_COUNT] = { -5.0f, 0.0f, 4.0f, 7.0f };   // nothing in reach: a soft tap, so the key always answers
+    PlaySfx(SFX_TAP, kTapPitch[action]);
 }
 
 static float Accuracy()
@@ -3741,6 +3747,7 @@ static void DrawScenery()
     static const Vector3 kLantern[4] = { { 1.0f, 0.46f, 0.42f }, { 1.0f, 0.86f, 0.46f }, { 1.0f, 0.66f, 0.80f }, { 1.0f, 0.96f, 0.86f } };
     const Palette& p = gPalette;
     const float bop = 1.0f + (0.07f + 0.18f * gJoy) * gScene.beat;   // everything dances harder on a streak
+    const float treeBop = 1.0f + (bop - 1.0f) * 0.6f;                // trees stretch as a whole, trunk and all, so the leaves stay on
     const float lit = std::max(p.lamps, gJoy * 0.7f);                // and lamps come on even by day
     const Vector3 white = { 1, 1, 1 };
     const Vector3 night = Mix(white, Vector3{ 0.7f, 0.8f, 1.0f }, p.stars);   // leaves cool down after dark
@@ -3759,8 +3766,8 @@ static void DrawScenery()
         auto ground = [](float x, float z) { return Vector3{ x, GroundHeight(x, z), z }; };
         auto afloat = [](float x, float z, float lift) { return Vector3{ x, RiverLevel(x) + lift, z }; };
         auto tree = [&](Vector3 at, float size, const Shape& top, Vector3 leaf) {
-            DrawShape(sTrunk, Place(at, size, sway));
-            DrawShape(top, Place(at, size, sway, bop), Vector3Multiply(leaf, night));
+            DrawShape(sTrunk, Place(at, size, sway, treeBop));
+            DrawShape(top, Place(at, size, sway, treeBop), Vector3Multiply(leaf, night));
         };
         auto lamp = [&](Vector3 at) {
             DrawShape(sLampPost, Place(at));
@@ -3932,7 +3939,7 @@ static void DrawScenery()
             case BIOME_SNOW: {
                 auto snowyPine = [&](Vector3 at, float scale, float shade) {
                     tree(at, scale, sPine, Vector3Scale(pineGreen, shade));
-                    DrawShape(sSnowCap, Place(at, scale, sway, bop), Vector3Multiply(snowTint, night));
+                    DrawShape(sSnowCap, Place(at, scale, sway, treeBop), Vector3Multiply(snowTint, night));
                 };
                 if (rNear < 0.14f) DrawShape(sSnowman, Place(nearAt, 1.0f, sway, bop));
                 else if (rNear < 0.28f) DrawShape(sRock, Place(nearAt, small + 0.3f), Vector3{ 0.9f, 0.94f, 1.0f });
@@ -3961,8 +3968,8 @@ static void DrawScenery()
                 auto palm = [&](float chance) {   // palms stay on the sand, above the waterline
                     if (rMid >= chance) return;
                     const Vector3 at = ground(midAt.x, -4.4f - Hash01(s, 10) * 1.8f);
-                    DrawShape(sPalmTrunk, Place(at, size * 0.9f, sway * 0.7f));
-                    DrawShape(sPalmLeaves, Place(at, size * 0.9f, sway * 0.7f, bop), Vector3Multiply(kLeaf[Hash(s, 12) % 3], night));
+                    DrawShape(sPalmTrunk, Place(at, size * 0.9f, sway * 0.7f, treeBop));
+                    DrawShape(sPalmLeaves, Place(at, size * 0.9f, sway * 0.7f, treeBop), Vector3Multiply(kLeaf[Hash(s, 12) % 3], night));
                 };
                 auto boat = [&](float chance) {
                     if (rFar >= chance) return;
@@ -4266,6 +4273,10 @@ static void DrawNotes(double t)
         const bool hit = state >= 1 && state <= 3;
         const float since = state ? (float)t - gNoteWhen[i] : 0.0f;
         const Vector3 tint = state == 4 ? dull : white;
+        if (hit && since < 0.12f) {   // the moment it is hit, a flash of light on it
+            const float k = 1.0f - since / 0.12f;
+            AddHalo(Vector3{ at.x, at.y + 0.25f, 0.3f }, 0.55f + 0.35f * (1.0f - k), Mix(kActionColor[action], white, 0.7f), (state == 1 ? 0.75f : 0.5f) * k);
+        }
 
         switch (action) {
             case ACT_HOP:
@@ -6015,10 +6026,12 @@ static void DrawHud(double t)
     for (int a = 0; a < actions; a++) {
         const int x = cx - actions * slot / 2 + a * slot;
         const float g = gScene.glow[a];
-        DrawRectangle(x + 2, y, slot - 4, 20, Color{ 30, 22, 44, (unsigned char)(150 + 60 * g) });
-        DrawRectangleLines(x + 2, y, slot - 4, 20, ToColor(kActionColor[a], 0.45f + 0.55f * g));
-        ActionIcon(a, x + 14, y + 10);
-        Text(ActionKey(a), x + 32, y + 5, 10, kInk, 1, false);
+        const int sink = g > 0.5f ? 2 : 0;   // a pressed key sinks and fills with its colour
+        DrawRectangle(x + 2, y + sink, slot - 4, 20, ColorLerp(Color{ 30, 22, 44, (unsigned char)(150 + 60 * g) }, ToColor(kActionColor[a], 0.9f), 0.55f * g));
+        DrawRectangleLines(x + 2, y + sink, slot - 4, 20, ToColor(Mix(kActionColor[a], Vector3{ 1, 1, 1 }, 0.5f * g), 0.45f + 0.55f * g));
+        if (!sink) DrawRectangle(x + 3, y + 20, slot - 6, 2, Color{ 30, 22, 44, 120 });
+        ActionIcon(a, x + 14, y + 10 + sink);
+        Text(ActionKey(a), x + 32, y + 5 + sink, 10, kInk, 1, false);
     }
 
     if (gJudgeKind >= 0 && gJudgeAge < 0.5f) {
@@ -6026,8 +6039,9 @@ static void DrawHud(double t)
         static const Color kColors[4] = { { 255, 236, 150, 255 }, { 170, 236, 255, 255 }, { 190, 255, 200, 255 }, { 255, 160, 170, 255 } };
         const Vector2 p = GetWorldToScreenEx(Vector3{ gScene.worldX + 0.3f, PathHeight(gScene.worldX) + 2.3f, 0 }, gCamera, gVW, gVH);
         const float k = gJudgeAge / 0.5f;
-        const int size = gJudgeKind == J_PERFECT && gJudgeAge < 0.12f ? 20 : 10;   // a perfect pops big for a moment
-        Text(kNames[gJudgeKind], (int)p.x, (int)(p.y - 14 * k) - (size - 10) / 2, size, Fade(kColors[gJudgeKind], 1.0f - k * k));
+        const int size = gJudgeKind == J_PERFECT && gJudgeAge < 0.18f ? 20 : 10;   // a perfect pops big for a moment
+        const float bounce = gJudgeKind == J_PERFECT ? 6.0f * expf(-gJudgeAge * 18.0f) : 0.0f;
+        Text(kNames[gJudgeKind], (int)p.x, (int)(p.y - 14 * k - bounce) - (size - 10) / 2, size, Fade(kColors[gJudgeKind], 1.0f - k * k));
         if (gJudgeKind != J_PERFECT && gJudgeKind != J_MISS)   // and which way it was off
             Text(gLastError > 0.0f ? "early" : "late", (int)p.x, (int)(p.y - 14 * k) + 11, 10, Fade(Color{ 255, 246, 230, 255 }, 0.8f * (1.0f - k * k)));
     }
@@ -7131,6 +7145,7 @@ static bool gVerbose = false;   // --verbose: the self-test and --analyze print 
 // Decodes a file and prints what the analysis found, for checking the beat
 // grid and the charts on music other than the demo track.
 static const char* gDumpCharts = nullptr;   // --dump <file>: --analyze also writes every note, for checking charts against known drum hits
+static const char* gDumpFlux = nullptr;     // --dump-flux <file>: and what each band did, frame by frame, and every onset candidate
 
 static int AnalyzeFile(const char* path)
 {
@@ -7144,8 +7159,11 @@ static int AnalyzeFile(const char* path)
         memcpy(wave.data, demo.data(), demo.size() * sizeof(int16_t));
     } else if (!DecodeAudio(path, wave, error)) { printf("%s: %s\n", path, error.c_str()); return 1; }
     SongAnalysis song;
+    AnalysisDebug debug;
+    if (gDumpFlux) gAnalysisDebug = &debug;
     const double start = NowSeconds();
     const bool ok = AnalyzeSong((const int16_t*)wave.data, wave.frameCount, 2, (int)wave.sampleRate, song);
+    gAnalysisDebug = nullptr;
     const double took = NowSeconds() - start;
     UnloadWave(wave);
     if (!ok) { printf("too short\n"); return 1; }
@@ -7183,6 +7201,15 @@ static int AnalyzeFile(const char* path)
             fclose(f);
         }
     }
+    if (gDumpFlux) {
+        if (FILE* f = fopen(gDumpFlux, "w")) {
+            for (size_t i = 0; i < debug.flux[0].size(); i++)
+                fprintf(f, "f\t%.4f\t%.3f\t%.3f\t%.3f\n", i * debug.frameSec + debug.timeOffset, debug.flux[0][i], debug.flux[1][i], debug.flux[2][i]);
+            for (size_t i = 0; i < debug.candTime.size(); i++)
+                fprintf(f, "c\t%.4f\t%.3f\t%.3f\t%.3f\t%.3f\n", debug.candTime[i], debug.candStrength[i], debug.candV[0][i], debug.candV[1][i], debug.candV[2][i]);
+            fclose(f);
+        }
+    }
     if (gVerbose) {
         for (size_t i = 0; i < song.bars.size(); i++) {
             int notes = 0;
@@ -7206,7 +7233,7 @@ static int SelfTest()
     const double elapsed = NowSeconds() - start;
     printf("demo track: %.1f s, analyzed in %.0f ms\n", song.duration, elapsed * 1000.0);
 
-    static const char* kSfxName[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr" };
+    static const char* kSfxName[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap" };
     std::vector<float> sfx[SFX_COUNT];
     BuildSfx(sfx);
     for (int i = 0; i < SFX_COUNT; i++) {
@@ -7327,6 +7354,7 @@ int main(int argc, char** argv)
             for (int j = i + 2; j < argc; j++) {
                 if (!strcmp(argv[j], "--verbose")) gVerbose = true;
                 if (!strcmp(argv[j], "--dump") && j + 1 < argc) gDumpCharts = argv[j + 1];
+                if (!strcmp(argv[j], "--dump-flux") && j + 1 < argc) gDumpFlux = argv[j + 1];
             }
             SetTraceLogLevel(LOG_WARNING);
             return AnalyzeFile(argv[i + 1]);
@@ -7398,6 +7426,7 @@ int main(int argc, char** argv)
 
     if (!gSim) {
         InitAudioDevice();
+        SetAudioStreamBufferSizeDefault(256);   // small buffers: a hit sound goes out about 5 ms after it is asked for, not a whole device period
         // The stream runs from the start so menus have sound; it is rebuilt if a song needs another rate.
         BuildSfx(gSfxData);
         gPlayer.stream = LoadAudioStream((unsigned)gPlayer.sampleRate.load(), 32, 2);
