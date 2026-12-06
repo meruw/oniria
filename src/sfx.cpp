@@ -70,10 +70,10 @@ void Finish(std::vector<float>& s, bool bright = false)
 
 std::vector<float> Buffer(double seconds) { return std::vector<float>((size_t)(seconds * kSfxRate), 0.0f); }
 
-const Partial kMarimba[] = { { 1.0, 1.0, 7.0 }, { 4.0, 0.26, 24.0 }, { 9.2, 0.05, 60.0 } };
+const Partial kMarimba[] = { { 1.0, 1.0, 14.0 }, { 4.0, 0.26, 30.0 }, { 9.2, 0.05, 70.0 } };   // short tails: a touch, not a ringing note
 const Partial kThump[]   = { { 1.0, 1.0, 45.0 } };
-const Partial kKalimba[] = { { 1.0, 1.0, 5.5 }, { 2.0, 0.30, 10.0 }, { 5.4, 0.10, 48.0 } };
-const Partial kBell[]    = { { 1.0, 1.0, 2.6 }, { 1.004, 0.45, 2.6 }, { 2.0, 0.16, 4.5 }, { 2.76, 0.30, 6.5 }, { 5.4, 0.10, 15.0 } };
+const Partial kKalimba[] = { { 1.0, 1.0, 12.0 }, { 2.0, 0.30, 18.0 }, { 5.4, 0.10, 55.0 } };
+const Partial kBell[]    = { { 1.0, 1.0, 6.0 }, { 1.004, 0.45, 6.0 }, { 2.0, 0.16, 8.0 }, { 2.76, 0.30, 10.0 }, { 5.4, 0.10, 20.0 } };
 const Partial kMusicBox[] = { { 1.0, 1.0, 8.0 }, { 2.0, 0.14, 14.0 }, { 3.0, 0.05, 22.0 } };
 const Partial kTick[]    = { { 1.0, 1.0, 60.0 }, { 2.0, 0.2, 90.0 } };
 
@@ -95,7 +95,7 @@ void BuildSfx(std::vector<float> out[SFX_COUNT])
             const double t = (double)i / kSfxRate;
             const double f = kC4 * (0.70 + 0.30 * (1.0 - std::exp(-t * 38.0)));
             phase += kTau * f / kSfxRate;
-            const double v = std::sin(phase) * std::exp(-t * 10.0) + 0.16 * std::sin(2.0 * phase) * std::exp(-t * 18.0);
+            const double v = std::sin(phase) * std::exp(-t * 18.0) + 0.16 * std::sin(2.0 * phase) * std::exp(-t * 26.0);
             s[i] = (float)(v * (1.0 - std::exp(-t / 0.0012)));
         }
     }

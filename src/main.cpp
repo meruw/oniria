@@ -607,7 +607,7 @@ static void PlaySfx(int sound, float semitones = 0.0f, float gain = 1.0f)
     if (gSim || gCfg.sfx <= 0 || gSfxData[sound].empty()) return;
     const unsigned w = gSfxWrite.load(std::memory_order_relaxed);
     if (w - gSfxRead.load(std::memory_order_acquire) >= 64) return;
-    gSfxQueue[w & 63] = SfxCommand{ sound, powf(2.0f, semitones / 12.0f), gain * kLevel[sound] * 0.32f * (gCfg.sfx / 10.0f) };
+    gSfxQueue[w & 63] = SfxCommand{ sound, powf(2.0f, semitones / 12.0f), gain * kLevel[sound] * 0.24f * (gCfg.sfx / 10.0f) };
     gSfxWrite.store(w + 1, std::memory_order_release);
 }
 
@@ -2989,8 +2989,9 @@ static void Judge(int note, double error, double t)
     at.y += 0.2f;
     Burst(at, colour, j == J_PERFECT ? 8 : j == J_GREAT ? 6 : 4);
 
-    // Each action has its own instrument, and the note climbs with the streak.
-    const float semitones = HitPitch(SfxStreakSemitones(gCombo));
+    // Each action has its own instrument, always on the same note of the song's
+    // key: a steady touch under the music, not a second tune on top of it.
+    const float semitones = HitPitch(0.0f);
     PlaySfx(SFX_HOP + action, semitones, j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.75f : 0.5f);
     // Under it, a crisp snap tuned a little differently for each action: what makes a press feel like it landed.
     static const float kSnapPitch[ACT_COUNT] = { -4.0f, 0.0f, 5.0f, 2.0f };
@@ -3032,8 +3033,7 @@ static void Judge(int note, double error, double t)
     }
 
     if (j == J_PERFECT) {
-        // A perfect hit always gets a twinkle, stars, rings of light on the path and two new flowers.
-        PlaySfx(SFX_TWINKLE, semitones);
+        // A perfect hit always gets stars, rings of light on the path and two new flowers (seen, not heard: the song stays in front).
         gJoyKick = 1.0f;
         Celebrate(at, 5 + (int)(gJoy * 4.0f), gJoy > 0.3f ? 1 + (int)(gJoy * 2.0f) : 0);
         AddRing(Vector3{ at.x, ground + 0.04f, 0 }, Vector3{ 1.0f, 0.96f, 0.8f }, 1.8f, 0.45f, false);

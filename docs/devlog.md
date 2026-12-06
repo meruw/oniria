@@ -2,6 +2,18 @@
 
 Newest entries first.
 
+## 2026-12-05: levels with a shape
+
+The levels follow the songs now, but long stretches could still feel flat, so this round gave them a shape.
+
+A groove no longer repeats the same pattern for a whole minute. At the end of each phrase there's a little fill, and when the music has only one main sound the level trades between two keys instead of hammering one.
+
+Builds and drops finally read like builds and drops. As the music rises the notes come faster and faster, the last beat before the drop is left empty so you can hold your breath, and the drop itself lands with a bigger move. Every new part of a song, and every eight bars inside it, is marked with a bell.
+
+The level also listens for the melody: a clear piano or synth line gets notes of its own, and when the tune goes up or down, the keys move with it. And the keys fit the sounds better: the low thump of a kick is a hop, the snap of a snare is a swat, and the lighter sounds in between go to the other keys.
+
+The hit sounds are calmer again. They always play on the same note of the song's key instead of climbing with your combo, they're shorter and softer, and a perfect hit no longer adds its own sparkle on top: you see it instead of hearing it.
+
 ## 2026-12-05: levels you can learn, and quieter sounds
 
 The levels still felt random and had little to do with the songs, so they got rebuilt. The biggest problem was that the same music got a different pattern every time: a song repeats a groove for eight or sixteen bars, and the level never settled into it. Now bars that sound alike share one pattern, and the same place in a groove always asks for the same key, so you can feel the song and learn it.
