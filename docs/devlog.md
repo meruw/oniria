@@ -2,6 +2,14 @@
 
 Newest entries first.
 
+## 2026-12-05: levels you can learn, and quieter sounds
+
+The levels still felt random and had little to do with the songs, so they got rebuilt. The biggest problem was that the same music got a different pattern every time: a song repeats a groove for eight or sixteen bars, and the level never settled into it. Now bars that sound alike share one pattern, and the same place in a groove always asks for the same key, so you can feel the song and learn it.
+
+How busy a level is now follows how loud the music really is: quiet intros and breakdowns get a few notes on what you can actually hear (a piano line, a pluck), while drops and choruses are full. The moment a drop hits always gets a note, often a bigger one, with a short breath just before it. Long notes no longer swallow those moments.
+
+The game's own sounds are much quieter too. Your song is the star; the hits are a soft touch underneath it.
+
 ## 2026-12-05: a clearer song list, and a few comforts
 
 The song list was hard to read: the cards were tilted, and the game's pixel letters don't survive being turned. The cards stand straight now and fan out on a diagonal instead, so every word is crisp, and the stack moved over so it no longer covers the menu. Every shortcut is shown next to its menu entry.

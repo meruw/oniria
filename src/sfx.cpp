@@ -55,8 +55,8 @@ void Finish(std::vector<float>& s, bool bright = false)
     float dark = 0.0f;
     for (size_t i = 0; i < s.size(); i++) {
         dark += (dry[i] - dark) * 0.18f;
-        if (i + d1 < s.size()) s[i + d1] += dark * 0.20f;
-        if (i + d2 < s.size()) s[i + d2] += dark * 0.08f;
+        if (i + d1 < s.size()) s[i + d1] += dark * 0.10f;   // a faint room, not an echo that muddies the song
+        if (i + d2 < s.size()) s[i + d2] += dark * 0.04f;
     }
 
     float peak = 1e-6f;

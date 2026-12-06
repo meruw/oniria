@@ -279,79 +279,145 @@ int ActionFor(int cls, int diff, const float* v = nullptr)
     return 2;
 }
 
-struct Picked { double time; int frame; float strength; int beat, sub, bar; bool phraseStart; };
+// A note the chart builder chose, before it has an action.
+struct Picked {
+    double time; int frame; float strength; int beat, sub, bar; bool phraseStart;
+    bool accent = false;    // a big moment: the first beat of a section that comes in louder, a crash out of nowhere
+    bool chordOk = false;   // in a part of the song full enough for two at once
+    float pitch = 0.0f;     // for a note of the tune: where the sound that appeared sits in the spectrum; 0 otherwise
+    bool shared = false;    // `prof` holds the sound at this place averaged over the bars that repeat it
+    float prof[3] = {};
+};
 
 // Gives the picked notes their actions: by the kind of sound, the same sound
-// always asking for the same action; accents at the start of phrases become
-// bells on Zoomies; very fast repeats of one key are moved to another; and a
-// few strong beats where a thump and a tick land together become two at once.
-void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int diff, Chart& out)
+// always asking for the same action (and the same place in bars that repeat
+// one another the same key, since those are judged by their average sound);
+// accents at the start of phrases become bells on Zoomies; very fast repeats
+// of one key are moved to another; and strong beats where a thump and a tick
+// land together become two at once where the song is at its fullest.
+void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int diff, double beatLen, Chart& out)
 {
-    static const double kJack[DIFF_COUNT]  = { 0.42, 0.21, 0.135 };   // the same key again faster than this is moved
-    static const double kChordShare[DIFF_COUNT] = { 0.0, 0.04, 0.1 };
+    // The same key again faster than this is moved to another. Never as long
+    // as the song's own step for the difficulty (a beat on Cozy, an eighth on
+    // Playful), or a fast song could not have two kicks in a row.
+    static const double kJack[DIFF_COUNT] = { 0.42, 0.21, 0.135 }, kJackBeats[DIFF_COUNT] = { 0.8, 0.45, 0.3 };
+    const double jack = std::min(kJack[diff], kJackBeats[diff] * beatLen);
     const size_t n = picked.size();
     std::vector<int> action(n);
     std::vector<std::array<float, 3>> prof(n);
+    float recent[6] = {};   // the pitch of the last few notes of the tune
+    int tunes = 0, lastTune = -1;
     for (size_t i = 0; i < n; i++) {
-        bands.At(picked[i].frame, prof[i].data());
-        action[i] = ActionFor(SoundClass(prof[i].data(), bands), diff, prof[i].data());
+        if (picked[i].shared) std::copy(picked[i].prof, picked[i].prof + 3, prof[i].data());
+        else bands.At(picked[i].frame, prof[i].data());
+        const int cls = SoundClass(prof[i].data(), bands);
+        action[i] = ActionFor(cls, diff, prof[i].data());
+        // A soft note of the tune is no drum, and a whole tune on one key is
+        // dull: it takes the two upper keys of the difficulty by its pitch,
+        // the lower one when it is lower than the notes just before it and
+        // the higher one when it is higher, so the hands follow the melody.
+        if (cls == 2 && picked[i].pitch > 0.0f) {
+            const int lower = diff == DIFF_GENTLE ? 0 : 1;
+            float mean = 0.0f;
+            const int have = std::min(tunes, 6);
+            for (int k = 0; k < have; k++) mean += recent[k] / (float)have;
+            if (have == 0 || picked[i].pitch > 1.015f * mean) action[i] = lower + 1;
+            else if (picked[i].pitch < 0.985f * mean) action[i] = lower;
+            else action[i] = lastTune;
+            lastTune = action[i];
+            recent[tunes++ % 6] = picked[i].pitch;
+        }
     }
-    // Bells ring in each four-bar phrase on Zoomies: with the thump when the
-    // phrase opens on one (as two at once, below), in place of the note otherwise.
-    if (diff == DIFF_INTENSE)
-        for (size_t i = 0; i < n; i++)
-            if (picked[i].phraseStart && action[i] != 0) action[i] = 3;
-
-    // Very fast repeats of one key: the second goes to the sound's next-best action.
-    for (size_t i = 1; i < n; i++) {
-        if (action[i] != action[i - 1] || picked[i].time - picked[i - 1].time >= kJack[diff]) continue;
-        if (diff == DIFF_GENTLE) { action[i] = 1 - action[i]; continue; }
-        const float* v = prof[i].data();
+    // Cozy has two keys for every kind of sound, and in a song whose drums all
+    // read alike (a dense mix where every hit raises the mids) nearly all of
+    // its notes would land on one of them. The split between the two then
+    // moves, for this song, to where the rarer key gets a third of the notes:
+    // the hits with the most low end against their mids hop, the rest are batted.
+    if (diff == DIFF_GENTLE && n >= 16) {
+        size_t hops = 0;
+        for (size_t i = 0; i < n; i++) hops += action[i] == 0;
+        const int rare = hops * 10 < n * 3 ? 0 : (n - hops) * 10 < n * 3 ? 1 : -1;
+        if (rare >= 0) {
+            auto lowEnd = [&](size_t i) { return prof[i][0] / std::max(prof[i][1], 0.05f); };
+            std::vector<float> ratios(n);
+            for (size_t i = 0; i < n; i++) ratios[i] = lowEnd(i);
+            const float split = Percentile(ratios, rare == 0 ? 2.0 / 3.0 : 1.0 / 3.0);
+            for (size_t i = 0; i < n; i++) action[i] = lowEnd(i) > split ? 0 : 1;
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        // Very fast repeats of one key: one of the two goes to its sound's
+        // next-best action. The one off the beat gives way, so that a kick on
+        // the beat stays a hop whatever comes just before it.
+        if (i == 0 || action[i] != action[i - 1] || picked[i].time - picked[i - 1].time >= jack) continue;
+        const size_t moved = picked[i].sub == 0 && picked[i - 1].sub != 0 ? i - 1 : i;
+        const int before = moved > 0 && picked[moved].time - picked[moved - 1].time < jack ? action[moved - 1] : -1;
+        if (diff == DIFF_GENTLE) { if (before != 1 - action[moved]) action[moved] = 1 - action[moved]; continue; }
+        const float* v = prof[moved].data();
         int best = -1;
         float bestV = -1.0f;
         for (int c = 0; c < 3; c++) {
             const int a = ActionFor(c, diff);
-            if (a == action[i]) continue;
+            if (a == action[moved] || a == before) continue;
             if (v[c] > bestV) { bestV = v[c]; best = a; }
         }
-        if (best >= 0 && (i + 1 >= n || best != action[i + 1] || picked[i + 1].time - picked[i].time >= kJack[diff])) action[i] = best;
+        if (best >= 0) action[moved] = best;
     }
 
     out.time.clear(); out.lane.clear(); out.hold.clear();
-    const size_t chordsAllowed = (size_t)(n * kChordShare[diff]);
-    size_t chords = 0;
     for (size_t i = 0; i < n; i++) {
-        out.time.push_back(picked[i].time);
-        out.lane.push_back((uint8_t)action[i]);
-        // Two at once: a thump with something light on a beat, with room on both
-        // sides, or a thump with the bell that opens a phrase on Zoomies.
-        if (action[i] != 0 || picked[i].sub != 0) continue;
-        const bool phrase = picked[i].phraseStart && diff == DIFF_INTENSE;
-        if (!phrase && chords >= chordsAllowed) continue;
-        const double before = i > 0 ? picked[i].time - picked[i - 1].time : 9.0, after = i + 1 < n ? picked[i + 1].time - picked[i].time : 9.0;
-        if (before < (phrase ? 0.16 : 0.24) || after < (phrase ? 0.16 : 0.24)) continue;
-        const float* v = prof[i].data();
-        if (!phrase && !(v[2] >= 1.0f && v[0] >= 1.0f)) continue;
-        out.time.push_back(picked[i].time);
-        out.lane.push_back((uint8_t)(phrase ? 3 : 2));
-        chords++;
+        const Picked& p = picked[i];
+        const double before = i > 0 ? p.time - picked[i - 1].time : 9.0, after = i + 1 < n ? picked[i + 1].time - p.time : 9.0;
+        const bool roomy = before >= 0.16 && after >= 0.16;
+        // Bells ring on Zoomies when a phrase opens and at the big moments:
+        // together with a thump, in place of anything else at the start of a
+        // phrase, and on top of whatever a big moment is.
+        const bool bell = diff == DIFF_INTENSE && (p.phraseStart || p.accent);
+        int lane = action[i], second = -1;
+        if (bell && (lane == 0 || p.accent)) { if (roomy) second = 3; else if (lane != 0) lane = 3; }
+        else if (bell) lane = 3;
+        // Two at once without a bell: a thump with something light on the
+        // first beat of a bar where the song is full, or at a big moment on Playful.
+        else if (lane == 0 && p.sub == 0 && before >= 0.24 && after >= 0.24) {
+            const float* v = prof[i].data();
+            if (diff == DIFF_INTENSE && p.chordOk && v[2] >= 1.0f && v[0] >= 1.0f) second = 2;
+            if (diff == DIFF_NORMAL && p.accent) second = 2;
+        }
+        out.time.push_back(p.time);
+        out.lane.push_back((uint8_t)lane);
+        if (second >= 0 && second != lane) {
+            out.time.push_back(p.time);
+            out.lane.push_back((uint8_t)second);
+        }
     }
 }
 
-// Charts on the beat grid. Every onset is snapped to the nearest sixteenth (or
-// eighth-note triplet, for swing) when it is close enough. Each bar gets a
-// number of notes from the difficulty and how intense that bar is; within it
-// the strongest onsets win, with the downbeat counting most, then the other
-// beats, then off-beats. Notes keep a minimum distance and, on the easier
-// difficulties, stay off the finer subdivisions.
+// Charts on the beat grid, built the way a person would chart a song.
+//
+// Every onset is snapped to the nearest sixteenth (or eighth-note triplet, for
+// swing) when it is close enough, and measured by how far it rises above what
+// is going on around it. An onset then counts by how it compares with the
+// clearest onsets of its own part of the song: the piano notes of a quiet
+// intro are as much "the thing to play" there as the kick drum is in a drop,
+// and a faint tick between two drum hits is not.
+//
+// How many notes a bar may hold follows how full the song is there, measured
+// in absolute terms, so a breakdown is sparse, a build grows and the drop is
+// the busiest; but a bar never gets a note just because it may: only onsets
+// that stand out are used, and a beat with nothing on it stays empty.
+//
+// Bars that repeat one another get their notes in the same places, so the
+// chart has patterns that can be learnt. Where a section comes in louder, its
+// first beat always gets a note and the phrases are counted from there; where
+// it comes in hard, the beat before it is left empty so that it lands.
 void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, const SongAnalysis& song, int diff, Chart& out)
 {
-    static const float  kPerBeat[DIFF_COUNT]  = { 0.62f, 1.05f, 1.75f };   // notes per beat in an average bar
-    static const float  kMaxRate[DIFF_COUNT]  = { 1.6f, 2.9f, 4.6f };      // and never more than this many a second
+    static const float  kPeakRate[DIFF_COUNT] = { 1.6f, 2.9f, 4.6f };     // notes a second where the song is at its fullest
     static const double kGap[DIFF_COUNT]      = { 0.3, 0.165, 0.1 };
-    static const float  kMinStrength[DIFF_COUNT] = { 1.3f, 1.2f, 1.1f };
+    static const float  kClear[DIFF_COUNT]    = { 0.5f, 0.35f, 0.22f };   // how an onset must compare with the clearest ones around it
     const std::vector<double>& beats = song.beats;
     const int nb = (int)beats.size();
+    const int nbar = (int)song.bars.size();
     int down0 = 0;
     while (down0 < nb && std::fabs(beats[(size_t)down0] - song.bars[0]) > 1e-6) down0++;
 
@@ -359,26 +425,37 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
     // sub: 0..3 the sixteenths, 4 and 5 the triplet eighths (1/3, 2/3), and 6
     // and 7 the swung sixteenths (1/6, 5/6), where a song with swing puts its
     // off-beat sixteenths.
-    struct Slot { int beat, sub; float strength; int cand; };
+    struct Slot {
+        int beat, sub; float strength; int cand;
+        float impact = 0.0f, rel = 0.0f;   // how far it rises above its surroundings, and that against the clearest onsets nearby
+        int kind = 2;                      // SoundClass, or 3 for a note of the tune
+        float v[3] = {};                   // each band's rise, as Bands::At gives it
+        float mid = 0.0f;                  // how far the mids rose above their surroundings
+        bool crash = false;
+    };
     // Triplet slots only for a song that uses them, and swung slots only for a
     // song that swings: enough onsets near 1/3 and 2/3 of the beat (or 1/6 and
-    // 5/6) against those on the straight off-beat sixteenths. A straight song
-    // then cannot have a stray onset pulled onto a triplet.
+    // 5/6) against those on the straight off-beat sixteenths, and for
+    // triplets more than on the straight eighth: a song in triplets has little
+    // there, while a straight one whose bass swells back after every kick
+    // (which reads as an onset a fixed moment later) has plenty. A straight
+    // song then cannot have a stray onset pulled onto a triplet.
     bool swing = false, triplets = false;
     {
-        int swung = 0, straight = 0, trip = 0;
+        int swung = 0, straight = 0, trip = 0, half = 0;
         for (const Candidate& cand : cands) {
             if (cand.strength < 1.4f) continue;
             const double t = cand.frame * bands.frameSec + bands.timeOffset;
             const int i = (int)(std::upper_bound(beats.begin(), beats.end(), t) - beats.begin()) - 1;
             if (i < 0 || i + 1 >= nb) continue;
             const double period = beats[(size_t)i + 1] - beats[(size_t)i], ph = (t - beats[(size_t)i]) / period, tol = std::min(0.025, period * 0.05);
-            if (std::fabs(ph - 0.25) * period < tol || std::fabs(ph - 0.75) * period < tol) straight++;
+            if (std::fabs(ph - 0.5) * period < tol) half++;
+            else if (std::fabs(ph - 0.25) * period < tol || std::fabs(ph - 0.75) * period < tol) straight++;
             else if (std::fabs(ph - 1.0 / 3.0) * period < tol || std::fabs(ph - 2.0 / 3.0) * period < tol) trip++;
             else if (std::fabs(ph - 1.0 / 6.0) * period < tol || std::fabs(ph - 5.0 / 6.0) * period < tol) swung++;
         }
         swing = swung >= 16 && swung > straight;
-        triplets = swing || (trip >= 16 && trip * 2 > straight);
+        triplets = swing || (trip >= 16 && trip * 2 > straight && trip > half);
     }
     std::unordered_map<int, Slot> slots;
     for (size_t c = 0; c < cands.size(); c++) {
@@ -398,72 +475,226 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
         auto it = slots.find(key);
         if (it == slots.end() || cands[c].strength > it->second.strength) slots[key] = Slot{ beat, sub, cands[c].strength, (int)c };
     }
+    const double beatLen = 60.0 / std::max(40.0, song.bpm);
     auto slotTime = [&](const Slot& sl) {
         const double a = beats[(size_t)sl.beat], b = sl.beat + 1 < nb ? beats[(size_t)sl.beat + 1] : a + (a - beats[(size_t)sl.beat - 1]);
         return a + (b - a) * (sl.sub < 4 ? sl.sub / 4.0 : sl.sub < 6 ? (sl.sub - 3) / 3.0 : sl.sub == 6 ? 1.0 / 6.0 : 5.0 / 6.0);
     };
+    // Which subdivisions a difficulty plays. Cozy keeps to the beats, and to
+    // the eighths between them when the song is slow; Playful to eighths, and
+    // to sixteenths when the song is slow. One step finer is let in for an
+    // onset that is among the clearest around (a tune that comes in off the
+    // beat): the gap between notes still keeps those from turning into runs.
     auto allowed = [&](const Slot& sl) {
         const double period = sl.beat + 1 < nb ? beats[(size_t)sl.beat + 1] - beats[(size_t)sl.beat] : 0.5;
-        if (diff == DIFF_GENTLE) return sl.sub == 0 || (sl.sub == 2 && period > 0.62);
-        if (diff == DIFF_NORMAL) return sl.sub == 0 || sl.sub == 2 || (sl.sub >= 4 && period > 0.45) || (sl.sub < 4 && period > 0.68);
+        const bool clear = sl.rel >= 0.8f;
+        if (diff == DIFF_GENTLE) return sl.sub == 0 || (sl.sub == 2 && (period > 0.62 || clear));
+        if (diff == DIFF_NORMAL) return sl.sub == 0 || sl.sub == 2 || (sl.sub >= 4 && (period > 0.45 || clear)) || (sl.sub < 4 && (period > 0.68 || clear));
         return true;
     };
+    auto inBar = [&](int beat) { return ((beat - down0) % 4 + 4) % 4; };
+    // Where in the bar a note sits. When a bar has more clear onsets than it
+    // may hold (a kick on every beat and a bass note on every eighth), these
+    // decide, so what is left is a steady pulse rather than a random handful;
+    // an onset that stands well above the rest still wins from off the beat.
     auto metric = [&](const Slot& sl) {
         if (sl.sub == 0) {
-            const int k = ((sl.beat - down0) % 4 + 4) % 4;
-            return k == 0 ? 1.0f : k == 2 ? 0.88f : 0.84f;
+            const int k = inBar(sl.beat);
+            return k == 0 ? 1.0f : k == 2 ? 0.95f : 0.9f;
         }
-        return sl.sub == 2 ? 0.62f : sl.sub >= 6 ? 0.45f : sl.sub >= 4 ? 0.55f : 0.42f;
+        return sl.sub == 2 ? 0.7f : sl.sub >= 6 ? 0.5f : sl.sub >= 4 ? 0.6f : 0.5f;
     };
-    auto barOf = [&](int beat) { return beat >= down0 ? (beat - down0) / 4 : -1; };
+    // Group 0 holds the beats before the first bar; group g, bar g - 1.
+    const int groups = nbar + 1;
+    auto groupOf = [&](int beat) { return beat >= down0 ? std::min(nbar, (beat - down0) / 4 + 1) : 0; };
 
-    // Group by bar and fill each bar's quota.
-    std::vector<std::vector<Slot>> byBar(song.bars.size() + 1);
-    for (const auto& kv : slots) {
-        const Slot& sl = kv.second;
-        if (sl.strength < kMinStrength[diff] || !allowed(sl)) continue;
-        const int bar = barOf(sl.beat);
-        byBar[(size_t)std::min((int)song.bars.size(), bar + 1)].push_back(sl);   // [0] holds the beats before the first bar
+    // How far each onset rises above the half second around it, in each band.
+    {
+        std::vector<double> prefix[3];
+        for (int b = 0; b < 3; b++) {
+            prefix[b].assign(bands.frames + 1, 0.0);
+            for (size_t f = 0; f < bands.frames; f++) prefix[b][f + 1] = prefix[b][f] + (*bands.flux[b])[f];
+        }
+        const int half = std::max(2, (int)std::lround(0.25 / bands.frameSec));
+        static const float kBandWeight[3] = { 1.25f, 1.0f, 0.85f };
+        for (auto& kv : slots) {
+            Slot& sl = kv.second;
+            const int frame = cands[(size_t)sl.cand].frame;
+            float rise[3];
+            float* v = sl.v;
+            bands.At(frame, v);
+            const size_t lo = (size_t)std::max(0, frame - half), hi = std::min(bands.frames, (size_t)(frame + half + 1));
+            for (int b = 0; b < 3; b++) {
+                const double floor = (prefix[b][hi] - prefix[b][lo]) / (double)(hi - lo) / bands.mean[b] / bands.ref[b];
+                rise[b] = std::max(0.0f, v[b] - (float)floor);
+                sl.impact += kBandWeight[b] * rise[b];
+            }
+            sl.kind = SoundClass(v, bands);
+            sl.mid = rise[1];
+            sl.crash = rise[0] >= 1.2f && rise[1] >= 1.2f && rise[2] >= 1.2f;
+        }
     }
+
+    // How full the song is in each bar, against its fullest parts: by how loud
+    // it is, in absolute terms, so that a song that is loud almost throughout
+    // is busy almost throughout and its one quiet passage is still sparse.
+    std::vector<double> from((size_t)groups + 1);
+    from[0] = beats[0];
+    for (int g = 1; g < groups; g++) from[(size_t)g] = song.bars[(size_t)g - 1];
+    from[(size_t)groups] = beats[(size_t)nb - 1] + (beats[(size_t)nb - 1] - beats[(size_t)nb - 2]);
+    std::vector<float> full((size_t)groups, 0.0f);
+    {
+        std::vector<float> loud((size_t)groups, 0.0f);
+        const size_t ne = std::min(song.low.size(), std::min(song.mid.size(), song.high.size()));
+        for (int g = 0; g < groups; g++) {
+            const size_t f0 = (size_t)std::max(0.0, (from[(size_t)g] - song.envOffset) / song.hop);
+            const size_t f1 = std::min(ne, (size_t)std::max(0.0, (from[(size_t)g + 1] - song.envOffset) / song.hop));
+            double sum = 0.0;
+            for (size_t f = f0; f < f1; f++) sum += song.low[f] + song.mid[f] + song.high[f];
+            if (f1 > f0) loud[(size_t)g] = (float)(sum / (double)(f1 - f0));
+        }
+        const float top = std::max(1e-3f, Percentile(std::vector<float>(loud.begin() + 1, loud.end()), 0.9));
+        for (int g = 0; g < groups; g++) full[(size_t)g] = std::min(1.0f, loud[(size_t)g] / top);
+    }
+    // Where a new section comes in louder: a step up that lasts (the two bars
+    // from here against the two before), at the bar that takes the biggest
+    // part of it. 1 marks any such bar, 2 one that comes in hard: a drop.
+    // Phrases of four bars are counted from there.
+    std::vector<uint8_t> entry((size_t)groups, 0);
+    std::vector<int> phraseFrom((size_t)groups, 1);
+    {
+        auto at = [&](int g) { return full[(size_t)std::min(std::max(g, 0), groups - 1)]; };
+        auto step = [&](int g) { return at(g) - at(g - 1); };
+        for (int g = 2; g < groups; g++) {
+            const float lasting = 0.5f * (at(g) + at(g + 1)) - 0.5f * (at(g - 1) + at(g - 2));
+            if (at(g) >= 0.45f && step(g) >= 0.08f && lasting >= 0.1f && step(g) > step(g - 1) && step(g) >= step(g + 1))
+                entry[(size_t)g] = lasting >= 0.18f && at(g) >= 0.7f ? 2 : 1;
+            phraseFrom[(size_t)g] = entry[(size_t)g] ? g : phraseFrom[(size_t)g - 1];
+        }
+    }
+
+    // Each onset against the clearest onsets of its own part of the song: the
+    // bars around it that are about as loud. Onsets far below what is typical
+    // for the whole song are held to that instead, so the hiss of a fade-out
+    // does not become a tune.
+    std::vector<std::vector<Slot>> byGroup((size_t)groups);
+    for (const auto& kv : slots) byGroup[(size_t)groupOf(kv.second.beat)].push_back(kv.second);
+    {
+        std::vector<float> all;
+        for (const auto& kv : slots) all.push_back(kv.second.impact);
+        const float typical = Percentile(all, 0.85);
+        std::vector<float> pool;
+        for (int g = 0; g < groups; g++) {
+            pool.clear();
+            for (int j = std::max(0, g - 2); j <= std::min(groups - 1, g + 2); j++) {
+                if (std::fabs(full[(size_t)j] - full[(size_t)g]) > 0.12f * std::max(full[(size_t)j], full[(size_t)g])) continue;
+                for (const Slot& sl : byGroup[(size_t)j]) pool.push_back(sl.impact);
+            }
+            const float ref = std::max(std::max(Percentile(pool, 0.85), 0.3f * typical), 1e-3f);
+            for (Slot& sl : byGroup[(size_t)g]) {
+                sl.rel = sl.impact / ref;
+                // A note of the tune (a voice, a piano, a lead): mostly mids, without
+                // a drum's lows or hiss, and clear for where it is in the song.
+                if (sl.mid >= 0.6f * sl.impact && sl.rel >= 0.5f) sl.kind = 3;
+            }
+        }
+    }
+    // A crash out of nowhere: a hit across all bands with nothing clear in the beat before it.
+    for (int g = 0; g < groups; g++)
+        for (Slot& sl : byGroup[(size_t)g]) {
+            if (!sl.crash) continue;
+            sl.crash = sl.rel >= 1.0f;
+            const double t = slotTime(sl);
+            for (int j = std::max(0, g - 1); j <= g && sl.crash; j++)
+                for (const Slot& o : byGroup[(size_t)j]) {
+                    const double u = slotTime(o);
+                    if (u < t - 0.02 && u > t - beatLen * 1.1 && o.rel >= 0.35f) { sl.crash = false; break; }
+                }
+        }
+
+    // Families of bars that sound alike (a bar joins the family of the bar it
+    // repeats, unless the song has become much fuller or emptier since the
+    // family began). A family shares one ranking of the places in the bar,
+    // from what its bars have there on average, so every bar of a groove gets
+    // the same notes in the same places: a pattern that can be learnt. The
+    // sound at each place is averaged over the family too, so that it asks
+    // for the same key every time rather than whatever one noisy reading says.
+    struct Place { float score = 0.0f, v[3] = {}, pitch = 0.0f; int have = 0, clear = 0, tune = 0; };
+    struct Family { int members = 0; float want = 0.0f; Place place[32]; };
+    std::vector<int> familyOf((size_t)groups);
+    std::vector<Family> families((size_t)groups);
+    std::vector<float> wantOf((size_t)groups, 0.0f);
+    auto clearEnough = [&](const Slot& sl) { return allowed(sl) && (sl.rel >= kClear[diff] || (sl.crash && sl.rel >= 0.8f * kClear[diff])); };
+    auto ownScore = [&](const Slot& sl) { return std::pow(std::min(sl.rel, 1.2f), 0.7f) * metric(sl) * (sl.kind == 3 ? 1.15f : 1.0f); };
+    for (int g = 0; g < groups; g++) {
+        const int bar = g - 1;
+        int root = g;
+        if (bar >= 0 && bar < (int)song.barRepeats.size() && song.barRepeats[(size_t)bar] >= 0) {
+            const int r = familyOf[(size_t)song.barRepeats[(size_t)bar] + 1];
+            if (std::fabs(full[(size_t)r] - full[(size_t)g]) <= 0.15f * std::max(full[(size_t)r], full[(size_t)g])) root = r;
+        }
+        familyOf[(size_t)g] = root;
+        // Two fifths of the fullest rate where the song is nearly silent (room for
+        // a sparse tune, no more), rising faster the fuller it gets.
+        const double length = g == 0 ? from[1] - from[0] : 4.0 * beatLen;
+        wantOf[(size_t)g] = kPeakRate[diff] * (float)length * (0.4f + 0.6f * full[(size_t)g] * full[(size_t)g]);
+        Family& fam = families[(size_t)root];
+        fam.members++;
+        fam.want += wantOf[(size_t)g];
+        for (const Slot& sl : byGroup[(size_t)g]) {
+            Place& pl = fam.place[inBar(sl.beat) * 8 + sl.sub];
+            if (clearEnough(sl)) { pl.score += ownScore(sl); pl.clear++; }
+            for (int b = 0; b < 3; b++) pl.v[b] += sl.v[b];
+            pl.pitch += cands[(size_t)sl.cand].centroid;
+            pl.tune += sl.kind == 3;
+            pl.have++;
+        }
+    }
+
     std::set<double> taken;
     std::vector<Picked> picked;
-    float carry = 0.0f;
-    for (size_t g = 0; g < byBar.size(); g++) {
-        std::vector<Slot>& list = byBar[g];
-        const int bar = (int)g - 1;
-        const float energy = bar >= 0 && bar < (int)song.barEnergy.size() ? song.barEnergy[(size_t)bar] : 0.4f;
-        const float factor = 0.55f + 0.9f * energy;
-        double length = 0.0;
-        if (bar >= 0 && bar + 1 < (int)song.bars.size()) length = song.bars[(size_t)bar + 1] - song.bars[(size_t)bar];
-        else if (bar >= 0) length = 4.0 * (beats[(size_t)nb - 1] - beats[(size_t)nb - 2]);
-        else length = song.bars[0] - beats[0];
-        const double beatLen = 60.0 / std::max(40.0, song.bpm);
-        float want = kPerBeat[diff] * (float)(length / beatLen) * factor + carry;
-        want = std::min(want, kMaxRate[diff] * (float)length);
-        const int quota = (int)want;
-        carry = std::min(1.0f, want - (float)quota);
-        // Greedy, best first; each sound already used in this bar counts for a
-        // little less, so a bar of kick and snare becomes kick, snare, kick,
-        // snare rather than four kicks.
-        std::vector<float> base(list.size());
-        std::vector<int> kind(list.size());
+    std::vector<float> score;
+    std::vector<uint8_t> used;
+    for (int g = 0; g < groups; g++) {
+        std::vector<Slot>& list = byGroup[(size_t)g];
+        const int bar = g - 1;
+        const Family& fam = families[(size_t)familyOf[(size_t)g]];
+        // As many notes as the rest of the family, unless this bar is clearly fuller or emptier than it.
+        float want = wantOf[(size_t)g];
+        if (std::fabs(want - fam.want / (float)fam.members) < 0.75f) want = fam.want / (float)fam.members;
+        const int quota = (int)(want + 0.5f);
+        // The beat before a section that comes in hard stays empty.
+        const bool restAfter = g + 1 < groups && entry[(size_t)g + 1] == 2;
+
+        score.assign(list.size(), 0.0f);
+        used.assign(list.size(), 0);
+        int first = -1;
         for (size_t k = 0; k < list.size(); k++) {
-            float v[3];
-            bands.At(cands[(size_t)list[k].cand].frame, v);
-            kind[k] = SoundClass(v, bands);
-            base[k] = std::pow(list[k].strength, 0.7f) * metric(list[k]);
+            const Slot& sl = list[k];
+            const int place = inBar(sl.beat) * 8 + sl.sub;
+            // A place most of the family plays is played here too, as long as
+            // there is something there at all.
+            const Place& pl = fam.place[place];
+            bool ok = clearEnough(sl) || (pl.clear * 2 > fam.members && sl.rel >= 0.5f * kClear[diff]);
+            if (restAfter && inBar(sl.beat) == 3)
+                ok = ok && diff != DIFF_GENTLE && (diff == DIFF_NORMAL ? sl.sub == 0 : sl.sub == 0 || sl.sub == 1 || sl.sub == 4 || sl.sub == 6);
+            if (g > 0 && entry[(size_t)g] && place == 0) { first = (int)k; ok = true; }
+            if (!ok) { used[k] = 1; continue; }
+            // The family's ranking, except where this bar has something the
+            // others do not: a fill, an accent, a crash.
+            const float own = ownScore(sl), shared = pl.score / (float)fam.members;
+            score[k] = own > 1.6f * shared && clearEnough(sl) ? own : shared;
+            if (sl.crash) score[k] *= 1.5f;
         }
-        std::vector<uint8_t> used(list.size(), 0);
-        int got = 0, perKind[3] = {};
-        while (got < quota) {
-            int best = -1;
-            float bestScore = 0.0f;
-            for (size_t k = 0; k < list.size(); k++) {
-                if (used[k]) continue;
-                const float sc = base[k] * std::pow(0.62f, (float)perKind[kind[k]]);
-                if (best < 0 || sc > bestScore) { best = (int)k; bestScore = sc; }
-            }
+        int got = 0;
+        while (got < quota || first >= 0) {
+            int best = first;
+            if (best < 0)
+                for (size_t k = 0; k < list.size(); k++)
+                    if (!used[k] && (best < 0 || score[k] > score[(size_t)best])) best = (int)k;
             if (best < 0) break;
+            const bool opening = best == first;
+            first = -1;
             used[(size_t)best] = 1;
             const Slot& sl = list[(size_t)best];
             const double t = slotTime(sl);
@@ -471,14 +702,47 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
             if (it != taken.end() && *it - t < kGap[diff]) continue;
             if (it != taken.begin() && t - *std::prev(it) < kGap[diff]) continue;
             taken.insert(t);
-            const bool phrase = sl.sub == 0 && bar >= 0 && bar % 4 == 0 && ((sl.beat - down0) % 4 + 4) % 4 == 0;
-            picked.push_back(Picked{ t, cands[(size_t)sl.cand].frame, sl.strength, sl.beat, sl.sub, bar, phrase });
-            perKind[kind[(size_t)best]]++;
+            const int place = inBar(sl.beat) * 8 + sl.sub;
+            const Place& pl = fam.place[place];
+            Picked p{ t, cands[(size_t)sl.cand].frame, sl.strength, sl.beat, sl.sub, bar, false };
+            p.phraseStart = place == 0 && g > 0 && (g - phraseFrom[(size_t)g]) % 4 == 0 && full[(size_t)g] >= 0.35f;
+            p.accent = opening || sl.crash;
+            p.chordOk = place == 0 && full[(size_t)g] >= 0.8f;
+            p.shared = true;
+            for (int b = 0; b < 3; b++) p.prof[b] = pl.v[b] / (float)pl.have;
+            if (pl.tune * 2 >= pl.have) p.pitch = std::max(1.0f, pl.pitch / (float)pl.have);
+            // Room on both sides of a section's first note, which may be two at once.
+            if (opening) { taken.insert(t - 0.07); taken.insert(t + 0.07); }
+            picked.push_back(p);
             got++;
         }
     }
     std::sort(picked.begin(), picked.end(), [](const Picked& a, const Picked& b) { return a.time < b.time; });
-    AssignActions(picked, bands, diff, out);
+    // Breathers: when the notes have not let up for forty seconds (a calm
+    // part of the song counts as letting up), the bar that closes the current
+    // phrase keeps only its first beat, the way a drummer leaves a hole
+    // before coming back in.
+    {
+        std::vector<uint8_t> cut(picked.size(), 0);
+        double since = picked.empty() ? 0.0 : picked[0].time;
+        for (size_t i = 1; i < picked.size(); i++) {
+            if (picked[i].time - picked[i - 1].time >= 1.5 || full[(size_t)picked[i].bar + 1] < 0.5f) since = picked[i].time;
+            if (picked[i].time - since < 40.0) continue;
+            int g = picked[i].bar + 1;
+            while (g + 1 < groups && !entry[(size_t)g + 1] && (g + 1 - phraseFrom[(size_t)g + 1]) % 4 != 0) g++;
+            if (g + 1 >= groups) break;
+            size_t j = i;
+            for (; j < picked.size() && picked[j].bar + 1 <= g; j++)
+                cut[j] = picked[j].bar + 1 == g && inBar(picked[j].beat) > 0;
+            since = from[(size_t)g + 1];
+            if (j > i) i = j - 1;
+        }
+        size_t kept = 0;
+        for (size_t i = 0; i < picked.size(); i++)
+            if (!cut[i]) picked[kept++] = picked[i];
+        picked.resize(kept);
+    }
+    AssignActions(picked, bands, diff, beatLen, out);
 }
 
 // Without a steady beat: picks the strongest onsets that respect a minimum gap.
@@ -533,21 +797,30 @@ void BuildChart(const std::vector<Candidate>& cands, const Grid& grid, const Ban
         const Candidate& c = cands[(size_t)idx];
         notes.push_back(Picked{ std::max(0.0, c.frame * frameSec + timeOffset), c.frame, c.strength, 0, 0, -1, false });
     }
-    AssignActions(notes, bands, diff, out);
+    AssignActions(notes, bands, diff, 0.5, out);
 }
 
 // Gives a chart some shape after the fact.
 //
-// Long notes: about once every several seconds, the note with the most
-// sustained sound after it becomes one to hold, and the notes it would
-// overlap are dropped.
+// Long notes: about once every several seconds, a note with a sustained
+// sound after it and little else going on becomes one to hold. It may cost a
+// note or two that it would overlap, never a run of them: a long note is for
+// where the music holds a sound, not a hole in a busy passage.
 //
-// Breathers: a stretch of three quarters of a minute that never lets up gets
-// a gap opened at its quietest moment.
+// It never takes the place of the first note of a bar, which is where
+// sections begin and accents fall.
+//
+// Breathers, for songs without a beat grid (with one, the chart builder
+// leaves them at the ends of phrases): a stretch of three quarters of a
+// minute that never lets up gets a short gap opened at its quietest moment,
+// but never just before the music gets louder, where the notes lead into
+// what comes next.
 void ShapeChart(const SongAnalysis& song, int diff, Chart& c)
 {
     static const double kBeatsLong[DIFF_COUNT] = { 2.0, 2.0, 1.5 };   // how long a long note lasts, in beats
     static const double kEvery[DIFF_COUNT]  = { 9.0, 8.0, 7.0 };   // about one per this many seconds
+    static const int    kMayLose[DIFF_COUNT] = { 1, 1, 2 };          // notes a long note may take the place of
+    const double kBreather = 1.8;
     const size_t n = c.time.size();
     c.hold.assign(n, 0.0f);
     if (n < 8 || song.low.empty()) return;
@@ -575,8 +848,14 @@ void ShapeChart(const SongAnalysis& song, int diff, Chart& c)
             for (double u = t + 0.15; u <= t + len; u += 0.05) least = std::min(least, level(u));
             if (least < 0.55f * start) continue;   // the sound dies away: nothing to hold on to
             int lost = 0;
-            for (size_t j = i + 1; j < n && c.time[j] < t + len + 0.3; j++) lost++;
-            const float score = least / start + 0.2f * start - 0.06f * (float)lost;
+            bool opensBar = false;
+            for (size_t j = i + 1; j < n && c.time[j] < t + len + 0.3; j++) {
+                lost++;
+                const auto bar = std::lower_bound(song.bars.begin(), song.bars.end(), c.time[j] - 0.03);
+                opensBar = opensBar || (bar != song.bars.end() && *bar < c.time[j] + 0.03);
+            }
+            if (lost > kMayLose[diff] || opensBar) continue;
+            const float score = least / start + 0.2f * start - 0.15f * (float)lost;
             if (best < 0 || score > bestScore) { best = (int)i; bestScore = score; }
         }
         if (best < 0) continue;
@@ -585,29 +864,31 @@ void ShapeChart(const SongAnalysis& song, int diff, Chart& c)
     }
 
     // Breathers.
-    {
+    if (song.bars.size() < 4) {
         double stretch = c.time[0], lastEnd = c.time[0];
         for (size_t i = 0; i < n; i++) {
             if (drop[i]) continue;
-            if (c.time[i] - lastEnd >= 2.0) stretch = c.time[i];
+            if (c.time[i] - lastEnd >= kBreather - 0.2) stretch = c.time[i];
             lastEnd = c.time[i] + c.hold[i];
             if (c.time[i] - stretch < 45.0) continue;
-            // The quietest 2.6 s that starts on a note, away from both ends of the stretch.
+            // The quietest stretch that starts on a note, away from both ends.
             int at = -1;
             float quietest = 1e9f;
             for (size_t k = 0; k < n; k++) {
                 const double w = c.time[k];
                 if (drop[k] || w < stretch + 8.0 || w > c.time[i] - 6.0) continue;
                 bool longNote = c.hold[k] > 0.0f;
-                for (size_t j = k + 1; j < n && c.time[j] < w + 2.6; j++) longNote = longNote || c.hold[j] > 0.0f;
+                for (size_t j = k + 1; j < n && c.time[j] < w + kBreather; j++) longNote = longNote || c.hold[j] > 0.0f;
                 if (longNote) continue;
-                float sum = 0.0f;
-                for (double u = w + 0.3; u < w + 2.6; u += 0.1) sum += level(u);
+                float sum = 0.0f, next = 0.0f;
+                for (double u = w + 0.3; u < w + kBreather; u += 0.1) sum += level(u);
+                for (double u = w + kBreather + 0.3; u < w + 2.0 * kBreather; u += 0.1) next += level(u);
+                if (next > 1.2f * sum) continue;
                 if (sum < quietest) { quietest = sum; at = (int)k; }
             }
             if (at < 0) { stretch = c.time[i]; continue; }
-            for (size_t j = (size_t)at + 1; j < n && c.time[j] < c.time[at] + 2.6; j++) drop[j] = 1;
-            stretch = c.time[at] + 2.6;
+            for (size_t j = (size_t)at + 1; j < n && c.time[j] < c.time[at] + kBreather; j++) drop[j] = 1;
+            stretch = c.time[at] + kBreather;
         }
     }
 

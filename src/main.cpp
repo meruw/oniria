@@ -601,11 +601,13 @@ static bool Key(int key) { return gState == gFrameState && (IsKeyPressed(key) ||
 // Queues a sound effect. `semitones` shifts its pitch; `gain` is relative to the sound's own level.
 static void PlaySfx(int sound, float semitones = 0.0f, float gain = 1.0f)
 {
-    static const float kLevel[SFX_COUNT] = { 0.9f, 0.8f, 0.7f, 0.65f, 0.4f, 0.4f, 0.6f, 0.35f, 0.5f, 0.55f, 0.3f };   // ...purr, snap, tap
+    // The song is what matters: every effect sits well under it. Hits are a soft
+    // touch, the layered snap and the perfect-hit twinkle only a hint.
+    static const float kLevel[SFX_COUNT] = { 0.7f, 0.6f, 0.55f, 0.5f, 0.18f, 0.3f, 0.35f, 0.35f, 0.5f, 0.22f, 0.15f };   // hop bat swat ring twinkle miss milestone click purr snap tap
     if (gSim || gCfg.sfx <= 0 || gSfxData[sound].empty()) return;
     const unsigned w = gSfxWrite.load(std::memory_order_relaxed);
     if (w - gSfxRead.load(std::memory_order_acquire) >= 64) return;
-    gSfxQueue[w & 63] = SfxCommand{ sound, powf(2.0f, semitones / 12.0f), gain * kLevel[sound] * 0.6f * (gCfg.sfx / 10.0f) };
+    gSfxQueue[w & 63] = SfxCommand{ sound, powf(2.0f, semitones / 12.0f), gain * kLevel[sound] * 0.32f * (gCfg.sfx / 10.0f) };
     gSfxWrite.store(w + 1, std::memory_order_release);
 }
 
@@ -3234,7 +3236,7 @@ static void UpdatePlaying(double t)
             gScore += 12;
             Burst(at, kActionColor[ACT_BAT], 1);
             const int step = (int)((t - from) / 0.3);
-            if (((int)((t - from) / 0.15) & 1) == 0) PlaySfx(SFX_TWINKLE, HitPitch(SfxStreakSemitones(step)), 0.3f);
+            if (((int)((t - from) / 0.3) & 1) == 0) PlaySfx(SFX_TWINKLE, HitPitch(SfxStreakSemitones(step)), 0.15f);
         }
     }
 
