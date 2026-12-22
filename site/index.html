@@ -112,7 +112,7 @@
     <section id="try" class="band band-meadow">
       <div class="inner">
         <h2 class="h">Try it here</h2>
-        <p class="sub">This is the actual game compiled for the web, so it only has the demo song. Use the arrow keys and <kbd>Enter</kbd> in the menus, then <kbd>D</kbd> <kbd>F</kbd> <kbd>J</kbd> <kbd>K</kbd> to play. Press <kbd>M</kbd> in the song list for <b>Two Paws</b>, which only needs two of them.</p>
+        <p class="sub">This is the actual game compiled for the web. It comes with a demo song, and you can open your own: they're read right here in your browser and never uploaded. Use the arrow keys and <kbd>Enter</kbd> in the menus, then <kbd>D</kbd> <kbd>F</kbd> <kbd>J</kbd> <kbd>K</kbd> to play. Press <kbd>M</kbd> in the song list for <b>Two Paws</b>, which only needs two of them.</p>
         <div class="game" id="game">
           <div class="game-screen" id="game-screen">
             <canvas id="canvas" width="960" height="540" tabindex="-1" aria-label="ONIRIA running in the page" oncontextmenu="event.preventDefault()"></canvas>
@@ -120,7 +120,9 @@
             <p class="game-status" id="game-status" hidden></p>
           </div>
           <div class="game-bar">
-            <span class="game-hint" id="game-hint">Nothing gets saved here. For your own songs you'll need the download.</span>
+            <span class="game-hint" id="game-hint">You can also drop songs on the game. Nothing gets saved here; the download remembers it all.</span>
+            <button class="btn-mini" id="game-own" type="button">Use your own songs</button>
+            <input id="game-files" type="file" multiple hidden accept=".mp3,.ogg,.wav,.flac,.qoa,audio/mpeg,audio/ogg,audio/wav,audio/flac">
             <button class="btn-mini" id="game-full" type="button" hidden>Full screen</button>
           </div>
           <div class="toy-keys" id="game-keys" role="group" aria-label="Actions">

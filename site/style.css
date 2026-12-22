@@ -279,6 +279,7 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
 .game:not(.running) canvas { visibility: hidden; }
 .game.running .game-screen { background: #2a2030; }
 .game.active { border-color: var(--coral); }
+.game.dropping { border-color: var(--coral); border-style: dashed; }
 .game-screen:fullscreen { border-radius: 0; aspect-ratio: auto; }
 .game-screen:fullscreen canvas { object-fit: contain; }
 .game-start {

@@ -134,6 +134,8 @@ Screen-space effects are drawn after the 3D pass: streaks radiating from the pro
 
 **Long walks.** Each queued song is decoded, brought to the first one's sample rate, and analysed on its own, since each has its own tempo. The audio is laid end to end in one buffer with 1.5 seconds of silence between songs, and the analyses are joined with their times shifted: the charts, the envelopes (padded to line up), the beats and bars, and the bar repeats (which only ever point inside their own song). To the rest of the game that is simply one long song. A walk stops at ten minutes, which keeps the decoded audio around 100 MB.
 
+**In the browser.** A web page cannot open files by path, so the page (`site/play.js`) reads the ones the player chooses or drops and writes them to `/songs` in Emscripten's in-memory file system. From there they are ordinary paths: `WebAddSongs` puts them on the shelf and everything after that is the same code. The page has no threads to spare, so it stands still for a moment while a song is decoded and analysed. Forgetting a song deletes its copy, and closing the page drops them all.
+
 **FLAC.** The prebuilt raylib leaves FLAC out, so `src/flac.cpp` decodes it with dr_flac, the same single-file decoder raylib uses when it is built with FLAC. Everything else goes through raylib.
 
 ## The cat
