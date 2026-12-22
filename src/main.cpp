@@ -85,7 +85,7 @@ static const int kLaneAction[DIFF_COUNT][4] = {
 static const int   kActionCount[DIFF_COUNT] = { 2, 3, 4 };
 static const char* kDiffName[DIFF_COUNT] = { "Cozy", "Playful", "Zoomies" };
 
-enum State { ST_MENU, ST_LOADING, ST_READY, ST_PLAYING, ST_PAUSED, ST_COUNTDOWN, ST_RESULTS, ST_WARDROBE, ST_SETTINGS, ST_CALIBRATE, ST_HOME, ST_ALBUM, ST_SONGS };
+enum State { ST_MENU, ST_LOADING, ST_READY, ST_PLAYING, ST_PAUSED, ST_COUNTDOWN, ST_RESULTS, ST_WARDROBE, ST_SETTINGS, ST_CALIBRATE, ST_HOME, ST_ALBUM, ST_SONGS, ST_INTRO };
 enum Judgement { J_PERFECT, J_GREAT, J_GOOD, J_MISS };
 
 // ---------------------------------------------------------------------------
@@ -2816,9 +2816,11 @@ static double LobbyStart()
     return gSong.duration > 60.0 ? gSong.duration * 0.3 : 0.0;
 }
 
+namespace intro { static bool Opening(); }   // see intro.h
+
 static bool InLobby()
 {
-    return gState == ST_MENU || gState == ST_SONGS || gState == ST_WARDROBE || gState == ST_HOME || gState == ST_ALBUM || gState == ST_SETTINGS;
+    return gState == ST_INTRO ? intro::Opening() : gState == ST_MENU || gState == ST_SONGS || gState == ST_WARDROBE || gState == ST_HOME || gState == ST_ALBUM || gState == ST_SETTINGS;
 }
 
 // Runs the lobby music: loads what is wanted, fades it in and out, loops it.
@@ -5969,6 +5971,8 @@ static void DrawTitle(int cx, int y, int size)
     }
 }
 
+#include "intro.h"
+
 static void PickSong(int index, bool watch = false)
 {
     if (index < 0 || index >= (int)gLibrary.size()) return;
@@ -7724,6 +7728,14 @@ static void DrawOverlays()
 
 static void DrawFrame(double t)
 {
+    if (gState == ST_INTRO) {   // the film has a sheet of its own; here is only the menu behind its window, drawn but not yet listening
+        if (!intro::Opening()) return;
+        RenderWorld(t);
+        gState = ST_MENU; gFrameState = ST_INTRO;
+        DrawMenu();
+        gState = gFrameState = ST_INTRO;
+        return;
+    }
     if (gState == ST_HOME) {
         if (gHomeShown[0] < 0) BuildHome(gProgress.home);
         RenderHome();
@@ -8286,10 +8298,10 @@ int main(int argc, char** argv)
     //                                 prints the tempo, bars and charts found in a song; --dump writes every note (difficulty, time, action, hold, 1 for the melody)
     // --list-folder <folder>          lists the songs "Add a folder" would find there
     // --sfx-demo <wav>                writes a short audition of the sound effects
-    // --shot <png> [--view menu|ready|play|pause|results|wardrobe|settings] [--at <seconds>] [--size WxH]
+    // --shot <png> [--view menu|ready|play|pause|results|wardrobe|settings|intro] [--at <seconds>] [--size WxH]
     //              [--diff 0..2] [--scenery 0..5] [--variant 0..2] [--cat 0..6] [--hat n] [--neck n] [--back n]
     //              [--tab 0..3] [--closeup] [--unlock-all] [--count] [--seq n] [--seq-step frames]
-    //              [--fish n] [--xp n] [--sel n] [--human]
+    //              [--fish n] [--xp n] [--sel n] [--human] [--look n] [--ending n]   (the last two choose the opening film's colours and how the name arrives)
     //              views also: wardrobe, settings, calibrate, tutorial, home, timing, practice
     // --paws [song files]             chooses Two Paws and starts with the demo, or with the songs given; also works with --shot and --robot
     // --robot <log> [--practice] [--layout 0..2] [--no-chords] [song files]
@@ -8303,7 +8315,7 @@ int main(int argc, char** argv)
     static std::string shotView = "play";
     static double shotAt = 12.0;
     static int winW = 1280, winH = 720, shotDiff = -1, shotScenery = -1, shotCat = -1, seqLeft = 0, seqStep = 2, seqIndex = 0;
-    static int shotFish = -1, shotXp = -1;
+    static int shotFish = -1, shotXp = -1, shotLook = 0, shotEnd = 0;
     static bool robotCalibrate = false, robotLesson = false, shotToday = false;
     static int shotHomeTab = HOME_RUG, shotHomeSel = -1, shotDoing = -1, shotQueue = 0, shotPick = -1, layoutArg = -1;
     static bool noChords = false, startPaws = false;
@@ -8338,6 +8350,8 @@ int main(int argc, char** argv)
         else if (!strcmp(argv[i], "--back") && i + 1 < argc) gCfg.back = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tab") && i + 1 < argc) { gSettingsTab = std::clamp(atoi(argv[++i]), 0, 4); gWardrobeTab = std::min(gSettingsTab, 3); }
         else if (!strcmp(argv[i], "--unlock-all")) gUnlockAll = true;
+        else if (!strcmp(argv[i], "--look") && i + 1 < argc) shotLook = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ending") && i + 1 < argc) shotEnd = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--fish") && i + 1 < argc) shotFish = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--xp") && i + 1 < argc) shotXp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--sel") && i + 1 < argc) gWardrobeSel = atoi(argv[++i]);
@@ -8477,7 +8491,8 @@ int main(int argc, char** argv)
     static int shotFrames = 0, shotHold = -1;
     if (gSim) {
         gCfg.watch = true;
-        if (shotView == "wardrobe") gState = ST_WARDROBE;
+        if (shotView == "intro") { gState = ST_INTRO; intro::Start((float)shotAt, shotLook, shotEnd); }
+        else if (shotView == "wardrobe") gState = ST_WARDROBE;
         else if (shotView == "songs") gState = ST_SONGS;
         else if (shotView == "settings") gState = ST_SETTINGS;
         else if (shotView == "album") { gState = ST_ALBUM; gBakeCards = true; gAlbumSel = std::clamp(shotHomeSel, 0, kPlaces - 1); }
@@ -8519,6 +8534,9 @@ int main(int argc, char** argv)
     } else if (startPaws) {
         gCfg.watch = false;
         BeginLoad("", true);
+    } else if (gCfg.motion > 0) {   // nothing to open: the film, unless the player wants things still
+        gState = ST_INTRO;
+        intro::Start();
     }
     std::thread robot;
     if (gLog) robot = std::thread(robotCalibrate ? RobotCalibrate : RobotThread, GetWindowHandle());
@@ -8559,7 +8577,7 @@ int main(int argc, char** argv)
             if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
             if (IsFileDropped()) {
                 FilePathList files = LoadDroppedFiles();
-                if (files.count > 0 && (gState == ST_MENU || gState == ST_SONGS || gState == ST_READY || gState == ST_RESULTS)) {
+                if (files.count > 0 && (gState == ST_INTRO || gState == ST_MENU || gState == ST_SONGS || gState == ST_READY || gState == ST_RESULTS)) {
                     if (PlatformIsFolder(files.paths[0])) { UseFolder(files.paths[0]); gState = ST_SONGS; }
                     else {   // songs go on the shelf, and the song list opens on them
                         std::vector<std::string> dropped;
@@ -8606,6 +8624,11 @@ int main(int argc, char** argv)
                 break;
             case ST_HOME:
                 UpdateRoomCat(dt);
+                break;
+            case ST_INTRO:
+                if (!gSim && (GetKeyPressed() || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || PadMenu(KEY_ENTER) || PadMenu(KEY_ESCAPE))) intro::Skip();
+                intro::Update(dt);
+                if (intro::Done()) gState = gFrameState = ST_MENU;
                 break;
             default: break;
         }
@@ -8698,12 +8721,14 @@ int main(int argc, char** argv)
         }
 
         if (gBakeCards && gState == ST_ALBUM) BakePostcards();
+        if (gState == ST_INTRO) intro::Render(gVW * gPixel, gVH * gPixel); else intro::Free();
         BeginTextureMode(gCanvas);
         DrawFrame(t);
         EndTextureMode();
 
         if (gSim) {
             shotFrames++;
+            if (shotHold < 0 && shotView == "intro") shotHold = 0;   // the film is a function of time: --at is the moment
             if (shotHold < 0) {
                 const bool timed = shotView == "play" || shotView == "pause" || shotView == "results" || shotView == "tutorial" || shotView == "timing" ||
                                    shotView == "practice";
@@ -8726,9 +8751,21 @@ int main(int argc, char** argv)
                 shotHold--;
             }
             if (shotHold == 0) {
-                Image image = LoadImageFromTexture(gCanvas.texture);
-                ImageFlipVertical(&image);
-                ImageResizeNN(&image, image.width * gPixel, image.height * gPixel);
+                Image image = {};
+                if (gState == ST_INTRO) {   // as on screen: the film, smooth, over the big pixels
+                    RenderTexture2D whole = LoadRenderTexture(gVW * gPixel, gVH * gPixel);
+                    BeginTextureMode(whole);
+                    DrawTexturePro(gCanvas.texture, Rectangle{ 0, 0, (float)gVW, -(float)gVH }, Rectangle{ 0, 0, (float)(gVW * gPixel), (float)(gVH * gPixel) }, Vector2{ 0, 0 }, 0.0f, WHITE);
+                    intro::Present(gVW * gPixel, gVH * gPixel);
+                    EndTextureMode();
+                    image = LoadImageFromTexture(whole.texture);
+                    ImageFlipVertical(&image);
+                    UnloadRenderTexture(whole);
+                } else {
+                    image = LoadImageFromTexture(gCanvas.texture);
+                    ImageFlipVertical(&image);
+                    ImageResizeNN(&image, image.width * gPixel, image.height * gPixel);
+                }
                 // With --seq, several frames are saved a few frames apart: name_0.png, name_1.png, ...
                 std::string path = shotPath;
                 if (seqLeft > 0 || seqIndex > 0) path = path.substr(0, path.rfind('.')) + TextFormat("_%d.png", seqIndex);
@@ -8742,6 +8779,7 @@ int main(int argc, char** argv)
             ClearBackground(BLACK);
             DrawTexturePro(gCanvas.texture, Rectangle{ 0, 0, (float)gVW, -(float)gVH },
                            Rectangle{ 0, 0, (float)(gVW * gPixel), (float)(gVH * gPixel) }, Vector2{ 0, 0 }, 0.0f, WHITE);
+            if (gState == ST_INTRO) intro::Present(gVW * gPixel, gVH * gPixel);
             EndDrawing();
         }
     };
