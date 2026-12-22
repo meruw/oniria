@@ -172,7 +172,7 @@ There are three small goals every day on the main menu, and each one pays a few 
 
 **Windows:** grab the zip from the [latest release](https://github.com/meruw/oniria/releases/latest), unzip it and run `oniria.exe`. It's a single 1.2 MB file with nothing to install, and it stays light on your computer while it runs. Every commit also gets a build on the [Actions](https://github.com/meruw/oniria/actions/workflows/build.yml) page.
 
-**In your browser:** [oniria.meruw.dev](https://oniria.meruw.dev/#try) runs the real game with its demo song. For your own songs you'll need the download.
+**In your browser:** [oniria.meruw.dev](https://oniria.meruw.dev/#try) runs the real game, with its demo song or your own: add them with the button under the game or drop them on it. They're read in your browser and never uploaded. Nothing is saved between visits, so for keeping your progress you'll want the download.
 
 ## Building it yourself
 

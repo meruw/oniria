@@ -5834,11 +5834,13 @@ static void ActionIcon(int action, int cx, int cy, bool ink = false)
     }
 }
 
+#ifndef __EMSCRIPTEN__
 static void OpenSongDialog()
 {
     std::string path;
     if (PlatformOpenAudioDialog(GetWindowHandle(), path)) { AddSongs({ path }); gState = ST_SONGS; }
 }
+#endif
 
 // A parallelogram leaning right: its top edge sits `slant` pixels further
 // right than its bottom edge. The song shelf is built from these.
@@ -6401,8 +6403,8 @@ static void DrawSongs()
         acts.push_back({ queued ? "Leave the long walk" : "Add to a long walk", "W", real && (queued || (int)gQueue.size() < kWalkMaxSongs), 2 });
         acts.push_back({ "Rename", "R", real, 11 });
         acts.push_back({ "Forget this song", "Del", real, 3 });
-#ifndef __EMSCRIPTEN__
         acts.push_back({ "+ Add a song", "O", true, 4 });
+#ifndef __EMSCRIPTEN__
         acts.push_back({ "+ Add a folder", "", true, 5 });
 #endif
         static std::string scenery;   // built each frame; kept alive for the list
@@ -6475,9 +6477,7 @@ static void DrawSongs()
             if (Key(KEY_W) && real) chosen = 2;
             if (Key(KEY_R) && real) chosen = 11;
             if (Key(KEY_DELETE) && real) chosen = 3;
-#ifndef __EMSCRIPTEN__
             if (Key(KEY_O)) chosen = 4;
-#endif
             if (Key(KEY_BACKSPACE)) gQueue.clear();
             if (Key(KEY_ESCAPE)) chosen = 6;
             if (Key(KEY_S)) chosen = 7;
@@ -6505,10 +6505,15 @@ static void DrawSongs()
                 const std::string path = gLibrary[gMenuSel].path;
                 gQueue.erase(std::remove(gQueue.begin(), gQueue.end(), path), gQueue.end());
                 gLibrary.erase(gLibrary.begin() + gMenuSel);   // forgets the song; the file itself is untouched
+#ifdef __EMSCRIPTEN__
+                remove(path.c_str());   // here that was only the page's copy of it, in memory
+#endif
                 SaveLibrary();
                 return;
             }
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+            case 4: EM_ASM({ if (Module.pickSongs) Module.pickSongs(); }); break;   // the page opens the browser's own file dialog; what is chosen arrives through WebAddSongs
+#else
             case 4: OpenSongDialog(); break;
             case 5: { std::string folder; if (PlatformPickFolder(GetWindowHandle(), folder)) UseFolder(folder); break; }
 #endif
@@ -6521,7 +6526,7 @@ static void DrawSongs()
     }
 
 #ifdef __EMSCRIPTEN__
-    Text(TextFormat("%s %s", L("To play your own songs,"), L("download the game (it's free).")), (int)(W * 0.5f), (int)H - 14, 10, kSoft);
+    Text("Your songs stay in this page and are gone when you close it.", (int)W - 10, (int)H - 14, 10, kInk, 2);
 #endif
 
     if (gState != ST_SONGS) return;   // a dialog started a load
@@ -8081,6 +8086,32 @@ extern "C" EMSCRIPTEN_KEEPALIVE void WebSetActive(int active)
         gState = ST_PAUSED;
     }
 }
+
+// Your own songs in the browser. The page copies the files you choose or drop
+// into the program's in-memory file system, which only this page can see, and
+// hands over their paths, one to a line. The next frame puts them on the shelf.
+static std::vector<std::string> gWebSongs;
+extern "C" EMSCRIPTEN_KEEPALIVE void WebAddSongs(const char* paths)
+{
+    std::string path;
+    for (const char* c = paths; ; c++) {
+        if (*c && *c != '\n') { path += *c; continue; }
+        if (!path.empty()) gWebSongs.push_back(path);
+        path.clear();
+        if (!*c) break;
+    }
+}
+static void TakeWebSongs()
+{
+    if (gWebSongs.empty() || gState == ST_LOADING || gState == ST_CALIBRATE) return;   // in a moment
+    if (gState == ST_PLAYING || gState == ST_COUNTDOWN || gState == ST_PAUSED) {        // choosing another song leaves the one being played, like quitting does
+        gPlayer.playing.store(false);
+        if (gPractice) EndPractice();
+    }
+    AddSongs(gWebSongs);
+    gWebSongs.clear();
+    gState = ST_SONGS;
+}
 #else
 static bool GameFocused() { return IsWindowFocused(); }
 #endif
@@ -8385,6 +8416,10 @@ int main(int argc, char** argv)
                 UnloadDroppedFiles(files);
             }
         }
+
+#ifdef __EMSCRIPTEN__
+        TakeWebSongs();
+#endif
 
         double t = gPausedAt;
         gLaneInput = gState == ST_PLAYING;

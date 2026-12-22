@@ -5,8 +5,9 @@
 #
 # Needs: em++ on the PATH (from the Emscripten SDK), curl and unzip.
 #
-# The browser version plays the built-in demo track only: there is no file
-# dialog or song folder in a web page, and nothing is saved between visits.
+# Songs of your own are chosen through the page, which copies them into the
+# program's in-memory file system: they are never uploaded. There are no song
+# folders in a web page, and nothing is saved between visits.
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 VERSION=6.2
@@ -42,6 +43,6 @@ em++ -std=c++17 -O2 -ffast-math -fno-finite-math-only -DNDEBUG -DPLATFORM_WEB -W
     "$ROOT/src/main.cpp" "$ROOT/src/analysis.cpp" "$ROOT/src/sfx.cpp" "$ROOT/src/platform_win.cpp" "$ROOT/src/flac.cpp" \
     "$RAYLIB/lib/libraylib.web.a" \
     -sUSE_GLFW=3 -sGL_ENABLE_GET_PROC_ADDRESS -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4MB -sENVIRONMENT=web \
-    -sEXPORTED_FUNCTIONS=_main,_WebLane,_WebSetActive \
+    -sEXPORTED_FUNCTIONS=_main,_WebLane,_WebSetActive,_WebAddSongs -sEXPORTED_RUNTIME_METHODS=FS,ccall \
     -o "$ROOT/build/web/oniria.js"
 echo "Built $ROOT/build/web/oniria.js"
