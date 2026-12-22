@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ONIRIA</title>
-  <meta name="description" content="A rhythm game where a cat goes for a walk along your own songs. Free and open source, for Windows, and you can try it in the browser.">
+  <meta name="description" content="A rhythm game where a cat goes for a walk along your own songs. Free and open source, for Windows and in your browser.">
   <meta property="og:title" content="ONIRIA">
   <meta property="og:description" content="A rhythm game where a cat goes for a walk along your own songs.">
   <meta property="og:image" content="https://oniria.meruw.dev/img/blossom.png">
@@ -80,16 +80,16 @@
         <div class="hero-text">
           <h1 class="title" aria-label="ONIRIA"><svg class="o" viewBox="0 -112 241 371" aria-hidden="true"><path class="o-body" fill-rule="evenodd" d="M25 225V34L18 -105L110 0H132L224 -105L217 34V225H181V259H60V225ZM75 54H167V205H75Z"/><path class="o-ear" d="M31 -66L86 6H37ZM211 -66L156 6H205Z"/></svg><span aria-hidden="true">NIRIA</span></h1>
           <p class="tagline">a cozy walk through your music</p>
-          <p class="lede">Give it any song on your computer and a little cat goes for a walk along it. The drums put things in its way, logs on the kick and balls of yarn on the snare, and you press a key as the cat gets to each one.</p>
+          <p class="lede">Give it any song on your computer and a little cat goes for a walk along it. The drums put things in its way, logs on the kick and balls of yarn on the snare, and you press a key as the cat gets to each one. If four keys are too many, there's a way to play with two.</p>
           <div class="cta">
             <a class="btn btn-main" href="https://github.com/meruw/oniria/releases/latest">
               <span class="paw" aria-hidden="true"></span>Download for Windows
             </a>
-            <a class="btn btn-soft" href="#try">Try it here first</a>
+            <a class="btn btn-soft" href="#try">Play it right here</a>
           </div>
           <ul class="facts">
             <li>Reads MP3, OGG, WAV and FLAC</li>
-            <li>One 1.2 MB .exe, nothing to install</li>
+            <li>One .exe under 2 MB, nothing to install</li>
             <li>Free and open source</li>
           </ul>
         </div>
@@ -112,7 +112,8 @@
     <section id="try" class="band band-meadow">
       <div class="inner">
         <h2 class="h">Try it here</h2>
-        <p class="sub">This is the actual game compiled for the web. It comes with a demo song, and you can open your own: they're read right here in your browser and never uploaded. Use the arrow keys and <kbd>Enter</kbd> in the menus, then <kbd>D</kbd> <kbd>F</kbd> <kbd>J</kbd> <kbd>K</kbd> to play. Press <kbd>M</kbd> in the song list for <b>Two Paws</b>, which only needs two of them.</p>
+        <p class="sub">This is the actual game compiled for the web. It comes with a demo song, and you can open your own: they're read right here in your browser and never uploaded.</p>
+        <p class="sub sub-keys">Use the arrow keys and <kbd>Enter</kbd> in the menus and <kbd>D</kbd> <kbd>F</kbd> <kbd>J</kbd> <kbd>K</kbd> to play. In the song list, <kbd>M</kbd> switches to <a href="#two-paws">Two Paws</a> and <kbd>O</kbd> adds a song.</p>
         <div class="game" id="game">
           <div class="game-screen" id="game-screen">
             <canvas id="canvas" width="960" height="540" tabindex="-1" aria-label="ONIRIA running in the page" oncontextmenu="event.preventDefault()"></canvas>
@@ -183,16 +184,44 @@
           <p class="tiny">New to it? Start with the <b>How to play</b> track at the top of your songs.</p>
         </div>
       </div>
+    </section>
+
+    <!-- The other way to play -->
+    <section id="two-paws" class="inner section">
+      <h2 class="h">Or use Two Paws</h2>
+      <p class="sub">Any song can also be played with just two buttons. The cat sits on a flying cushion and toys roll in from both sides, one paw for each.</p>
+      <div class="lane lane-3">
+        <article class="lane-item c-bat">
+          <div class="spot"><div class="icon i-yarn" aria-hidden="true"></div></div>
+          <span class="keycap">F</span>
+          <h3>Left paw</h3>
+          <p>For toys from the left, which come with the kick drum.</p>
+        </article>
+        <article class="lane-item c-mouse">
+          <div class="spot"><div class="icon i-mouse" aria-hidden="true"></div></div>
+          <span class="keycap keycap-wide">F + J</span>
+          <h3>The mouse</h3>
+          <p>Hit it and it leaps over the cat. The other paw catches it on the next beat.</p>
+        </article>
+        <article class="lane-item c-swat">
+          <div class="spot"><div class="icon i-yarn-blue" aria-hidden="true"></div></div>
+          <span class="keycap">J</span>
+          <h3>Right paw</h3>
+          <p>For toys from the right, which come with the snare.</p>
+        </article>
+      </div>
 
       <div class="duo">
         <div class="bubble-list">
-          <h3>Or play with two paws</h3>
-          <p>Any song can also be played with just two keys. The cat sits on a flying cushion and toys roll in from both sides, one paw for each.</p>
-          <p>Hit the toy mouse and it leaps right over the cat, so the other paw has to catch it on the next beat. Then it comes back again.</p>
+          <h3>Keep the mouse in the air</h3>
+          <p>It takes up to five hits in a row before it's sent flying, and a rally without a slip pays extra. On long notes it goes up high and takes its time coming down.</p>
+          <p>Miss it and it hops over by itself, so there's nearly always another chance to catch it.</p>
+          <h3>Same songs, new records</h3>
+          <p>Press <kbd>M</kbd> in the song list to switch. It has the same three difficulties, pays fish and XP like a walk does, and keeps its own best results for every song.</p>
         </div>
         <figure class="frame tilt-r">
           <img src="img/two-paws.png" alt="The cat on its cushion with a paw out, a toy mouse in the air and yarn rolling in from both sides" loading="lazy" width="1280" height="720">
-          <figcaption>Two Paws. The dots show where the mouse will land.</figcaption>
+          <figcaption>The dots show where the mouse will land.</figcaption>
         </figure>
       </div>
     </section>
@@ -214,9 +243,13 @@
         </figure>
         <ol class="steps">
           <li><span class="num">1</span><h3>It listens</h3><p>It works out the beat, where the bars start, which parts repeat and what key the song is in. The hit sounds get tuned to that key so they don't clash with the music.</p></li>
-          <li><span class="num">2</span><h3>It lays the path</h3><p>Each drum hit goes on the beat grid as something to play with. Busy stretches of the song give you more to do, and when the music never lets up you still get a short breather now and then.</p></li>
+          <li><span class="num">2</span><h3>It lays the path</h3><p>Each drum hit goes on the beat grid as something to play with. Bars that sound alike share a pattern, so you can learn a song, and busy stretches give you more to do.</p></li>
           <li><span class="num">3</span><h3>It paints the way</h3><p>Loud parts raise the hills. Every half minute or so you walk into a new place, and the sky slowly turns from afternoon to night.</p></li>
         </ol>
+        <div class="pair">
+          <figure class="frame tilt-l"><img src="img/song-list.png" alt="The song screen: a stack of cards with the chosen song pulled out, and the cat sitting beside it" loading="lazy" width="1280" height="720"><figcaption>Your songs, with their tempo, key and best rank</figcaption></figure>
+          <figure class="frame tilt-r"><img src="img/queue.png" alt="Three songs queued for a long walk" loading="lazy" width="1280" height="720"><figcaption>Up to six songs make one long walk</figcaption></figure>
+        </div>
         <p class="tiny center">If you're curious how it works, it's all written up in <a href="https://github.com/meruw/oniria/blob/main/docs/how-it-works.md">docs/how-it-works.md</a>.</p>
       </div>
     </section>
@@ -241,7 +274,7 @@
     <section id="cats" class="band band-pink">
       <div class="inner">
         <h2 class="h">Seven cats to walk with</h2>
-        <p class="sub">You start with Mango. Songs pay out fish and XP: fish buy hats, scarves and balloons, and new cats join you as you level up. Everything is earned by playing, and there's nothing to buy with real money.</p>
+        <p class="sub">You start with Mango, Domino and Mochi. Songs pay out fish and XP: fish buy hats, scarves and balloons, and new cats join you as you level up. Everything is earned by playing, and there's nothing to buy with real money.</p>
         <ul class="cats">
           <li style="--base:#f0a054;--mark:#ce7638;--light:#fff4e2;--eye:#6ebe78;--collar:#50babe;--tabby:1"><svg aria-hidden="true"><use href="#cat"/></svg><b>Mango</b><span>orange tabby</span></li>
           <li style="--base:#3c3848;--mark:#2e2a3a;--light:#fcf8f0;--eye:#fad65a;--collar:#e86064;--tux:1"><svg aria-hidden="true"><use href="#cat"/></svg><b>Domino</b><span>tuxedo</span></li>
@@ -279,6 +312,7 @@
             <li>Every song ends with a timing chart, and if you're always a bit early or late, one button fixes the audio offset.</li>
             <li>You can also calibrate by ear, which helps a lot with Bluetooth headphones.</li>
             <li>Change the keys, use a one-handed layout, or play with a gamepad.</li>
+            <li>Play any song with two buttons in <a href="#two-paws">Two Paws</a>, or sit back and let the cat walk it by itself.</li>
             <li>There's a high-contrast mode, and the camera and effects can be toned down or kept completely still.</li>
             <li>It's in English and Spanish.</li>
           </ul>
@@ -296,7 +330,7 @@
           <h3>Windows</h3>
           <p>Unzip it and run <code>oniria.exe</code>.</p>
           <a class="btn btn-main" href="https://github.com/meruw/oniria/releases/latest"><span class="paw" aria-hidden="true"></span>Latest release</a>
-          <p class="tiny">Want the newest build? Every commit gets one on the <a href="https://github.com/meruw/oniria/actions/workflows/build.yml">Actions</a> page.</p>
+          <p class="tiny">The release can be a bit behind what you see here. Every commit gets a build too, on the <a href="https://github.com/meruw/oniria/actions/workflows/build.yml">Actions</a> page.</p>
         </article>
         <article class="get-card">
           <div class="get-icon src" aria-hidden="true"></div>
