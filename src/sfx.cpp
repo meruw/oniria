@@ -190,6 +190,20 @@ void BuildSfx(std::vector<float> out[SFX_COUNT])
         }
     }
 
+    // Squeak: a rubber toy pressed and let go, a quick chirp up and a smaller one down.
+    out[SFX_SQUEAK] = Buffer(0.35);
+    {
+        std::vector<float>& s = out[SFX_SQUEAK];
+        double phase = 0.0;
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate, u = t < 0.07 ? t / 0.07 : (t - 0.07) / 0.06;
+            const double f = t < 0.07 ? 950.0 + 750.0 * std::sin(1.5708 * u) : 1500.0 - 450.0 * std::min(1.0, u);
+            const double shape = t < 0.07 ? std::sin(3.14159265 * std::min(1.0, u * 1.02)) : 0.45 * std::max(0.0, std::sin(3.14159265 * std::min(1.0, u)));
+            phase += kTau * f / kSfxRate;
+            s[i] = (float)((std::sin(phase) + 0.22 * std::sin(2.0 * phase)) * std::max(0.0, shape));
+        }
+    }
+
     for (int i = 0; i < SFX_COUNT; i++) Finish(out[i], i == SFX_SNAP || i == SFX_TAP);
 }
 
@@ -223,7 +237,7 @@ bool WriteWav(const char* path, const std::vector<float>& samples)
 
 bool WriteSfxFiles(const char* folder)
 {
-    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap" };
+    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap", "squeak" };
     std::vector<float> sfx[SFX_COUNT];
     BuildSfx(sfx);
     bool ok = true;

@@ -126,7 +126,7 @@ Screen-space effects are drawn after the 3D pass: streaks radiating from the pro
 
 ## Song library
 
-`oniria.songs`, next to the executable, holds one tab-separated line per song: path, name, length, and best accuracy and score for each difficulty. A song moves to the top when a walk on it starts. Results are only recorded when a person played (not in watch mode). The built-in track has an entry too, under a placeholder key. Up to 400 songs are kept.
+`oniria.songs`, next to the executable, holds one tab-separated line per song: path, name, length, and best accuracy and score for each difficulty, first for walks and then for Two Paws. A song moves to the top when a walk on it starts. Results are only recorded when a person played (not in watch mode). The built-in track has an entry too, under a placeholder key. Up to 400 songs are kept.
 
 **Music in the menus.** The menus play one of your songs, chosen at random when the game starts and then whichever is selected in the song list. It is loaded and analysed in the background through the same job as a walk, without leaving the screen, and starts from the beginning of the four bars around its most intense bar, fading in and looping. The scenery follows it exactly as it follows a walk (the envelopes and the beat grid), so the menus bounce to the music. Once a song is loaded this way, picking it starts the walk at once; a song picked while the menu music is still loading waits for that load to finish.
 
@@ -222,7 +222,7 @@ raylib reports the first connected pad in a standard layout. While playing, its 
 
 ## Sound effects
 
-`src/sfx.cpp` builds eight short sounds at startup from decaying sine partials: a marimba bar, a pitch-sliding "bloop", a kalimba tine, a small bell with two detuned fundamentals, a two-note music-box twinkle, a muted thud for misses, a music-box arpeggio for milestones and a menu tick. Each one goes through a low-pass filter around 5.5 kHz and gets a quiet, darker two-tap echo, which is what keeps them soft.
+`src/sfx.cpp` builds its short sounds at startup from decaying sine partials: a marimba bar, a pitch-sliding "bloop", a kalimba tine, a small bell with two detuned fundamentals, a two-note music-box twinkle, a muted thud for misses, a music-box arpeggio for milestones and a menu tick. Each one goes through a low-pass filter around 5.5 kHz and gets a quiet, darker two-tap echo, which is what keeps them soft.
 
 They are mixed inside the same audio callback that plays the song, so they have the same latency as the music. The game thread only pushes small commands (sound, pitch, gain) onto a lock-free queue; up to sixteen voices are resampled and summed on the audio thread.
 
@@ -239,6 +239,18 @@ The hit sound's pitch depends on the streak: the first eight hits climb a major 
 ## Catnip time
 
 Hits fill a gauge (a purrfect a thirty-second of it, a nice half that, a miss takes a tenth away). When it is full, it empties and the next eight bars (or sixteen seconds without a beat grid) score double; joy is held at its top, the cat trails sparkles and the edges of the screen glow pink on every beat. The guided walk has none.
+
+## Two Paws
+
+The second mode plays the same songs with two buttons. `gCfg.paws` is the mode chosen on the song screen and `gPaws` whether the song being played uses it; the lesson never does. The left paw is stored as the bat action and the right one as the swat, so keys, colours, judging, practice and the timing page work as they are, and both lanes of a hand mean the same paw.
+
+**The chart.** `BuildPawsChart` turns a difficulty's chart into toys with a side. Thumps come from the left and cracks from the right. Light sounds take the side the last toy did not, except that on Playful and Zoomies some places in the bar stay on the same side for eight bars at a time. When more than three quarters of the drums in eight bars are of one kind, the beat decides instead: one and three left, two and four right. The same paw is not asked twice within 0.4, 0.2 or 0.17 s, nor more than four times running; gaps are rounded to a twelfth of a beat first, so a few milliseconds of jitter never decide a side.
+
+**The mouse.** Every bar offers two places for a rally, its first and its third beat, scored by how much louder the bar is than the two before it, how much the next one changes, whether it ends a four-bar phrase and how many of the hits fall on a real sound. A long note is a candidate too, as one slow lob that lasts as long as the note. The best candidate in each six seconds wins, with a rest of 6, 5 or 4.5 seconds after the last visit. A rally has two to five hits, one beat apart (two in fast songs), more of them in louder bars. On Zoomies one toy per flight may stay, for the paw that is free, and the last flight can take half a beat.
+
+**Missing it.** A missed mouse bumps the cushion and hops over by itself, so the rest of the rally can still be played; only when there is less than a quarter of a second left does it get away. A rally pays its bonus if every hit landed and no key was pressed for nothing in between.
+
+**The scene.** The world drifts by at 1.1 units a second instead of 5 and the path is level, so toys take the same time to arrive from both sides. The flight goes from where the mouse really was hit to where it is due, so an early or late hit makes it slower or faster and it still lands on the beat. `--selftest` and `--analyze` check these rules on every chart, and `--verbose` prints it bar by bar.
 
 ## Happiness
 

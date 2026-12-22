@@ -56,6 +56,18 @@ Now and then a ball of yarn comes with a thread behind it. Keep `F` held while t
   <img src="docs/img/long-note.png" width="49%" alt="A ball of yarn with a long thread">
 </p>
 
+## Two Paws
+
+Press `M` on the song screen and any song can also be played with just two buttons. The cat sits on a flying cushion, looking at you, and toys roll in from both sides: `F` is the paw on the left, `J` the one on the right. (`D` and `K` work too, and so do the arrows and a gamepad.) Kicks come from the left and snares from the right.
+
+Watch out for the toy mouse. Hit it and it leaps right over the cat, and the other paw has to catch it on the next beat. It can go back and forth a few times before it's sent flying, and a rally without a slip pays extra.
+
+It has the same three difficulties, pays fish and XP like a walk does, and keeps its own best results for every song.
+
+<p align="center">
+  <img src="docs/img/two-paws.png" width="80%" alt="The cat on its cushion with a paw out, a toy mouse in the air above it and balls of yarn rolling in from both sides">
+</p>
+
 ## Keep the streak going
 
 The longer you go without missing, the happier the walk gets. A purrfect hit brings a twinkle, a burst of stars and two new flowers. Then the cat starts to prance and blush, the trees dance, lamps light up, petals drift by, and if you keep it up a rainbow comes out. Miss once and it all settles down again, which is what makes a long streak feel so good.

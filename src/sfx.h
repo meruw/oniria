@@ -19,6 +19,7 @@ enum Sfx {
     SFX_PURR,        // a contented purr, for petting the cat at home
     SFX_SNAP,        // a crisp wooden snap layered under every hit, so a key press lands
     SFX_TAP,         // a soft muted tap for a press with nothing to hit
+    SFX_SQUEAK,      // the toy mouse taking off (Two Paws)
     SFX_COUNT
 };
 
