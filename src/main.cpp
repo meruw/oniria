@@ -99,6 +99,7 @@ struct Settings {
     bool  watch    = false;   // the cat plays by itself
     bool  hints    = true;    // show the key above each object
     int   sfx      = 7;       // sound effects volume, 0..10
+    int   hitSet   = 0;       // what hits sound like. 0: drums, 1: the soft mallets
     int   scenery  = 0;       // 0 = a journey through every place, 1.. = stay in one
     int   cat      = 0;       // which cat is walking
     int   hat      = 0;       // what it wears: 0 is nothing in each slot
@@ -141,6 +142,7 @@ static void LoadSettings()
         else if (!strcmp(key, "watch")) gCfg.watch = v != 0.0f;
         else if (!strcmp(key, "hints")) gCfg.hints = v != 0.0f;
         else if (!strcmp(key, "sfx")) gCfg.sfx = std::clamp((int)v, 0, 10);
+        else if (!strcmp(key, "hitset")) gCfg.hitSet = std::clamp((int)v, 0, 1);
         else if (!strcmp(key, "scenery")) gCfg.scenery = std::clamp((int)v, 0, 5);
         else if (!strcmp(key, "cat")) gCfg.cat = std::max(0, (int)v);
         else if (!strcmp(key, "hat")) gCfg.hat = std::max(0, (int)v);
@@ -175,7 +177,7 @@ static void SaveSettings()
     fprintf(f, "hat=%d\nneck=%d\nback=%d\nmusic=%d\nfps=%d\nmotion=%d\n", gCfg.hat, gCfg.neck, gCfg.back, gCfg.music, gCfg.fps, gCfg.motion);
     fprintf(f, "key0=%d\nkey1=%d\nkey2=%d\nkey3=%d\nchords=%d\ncontrast=%d\nlang=%d\n", gCfg.keys[0], gCfg.keys[1], gCfg.keys[2], gCfg.keys[3], gCfg.chords ? 1 : 0,
             gCfg.contrast ? 1 : 0, gCfg.lang);
-    fprintf(f, "paws=%d\npawsplayed=%d\n", gCfg.paws ? 1 : 0, gCfg.pawsPlayed);
+    fprintf(f, "paws=%d\npawsplayed=%d\nhitset=%d\n", gCfg.paws ? 1 : 0, gCfg.pawsPlayed, gCfg.hitSet);
     fclose(f);
 }
 
@@ -406,12 +408,13 @@ static void StampLocked(int64_t pos)
 // Sound effects are mixed into the same callback as the song, so they get
 // the same low latency. The game thread queues commands; the voices belong to
 // the audio thread.
-struct SfxCommand { int sound; float rate, gain, pan; };   // pan: -1 left, 0 middle, 1 right
+struct SfxCommand { int sound; float rate, gain, pan, duck; };   // pan: -1 left, 0 middle, 1 right; duck: how far the song steps back for it
 struct SfxVoice { const float* data = nullptr; int length = 0; double pos = 0.0, step = 1.0; float left = 0.0f, right = 0.0f; int wait = 0; };
 static std::vector<float> gSfxData[SFX_COUNT];
 static SfxCommand gSfxQueue[64];
 static std::atomic<unsigned> gSfxWrite{ 0 }, gSfxRead{ 0 };
 static SfxVoice gSfxVoices[16];
+static float gDuck = 0.0f, gDuckTo = 0.0f;   // audio thread only: how far the song is turned down right now, and where that is heading
 
 // Counters for the end-to-end test: is the audio thread really running, and is it sending the song?
 static std::atomic<uint64_t> gAudioCallbacks{ 0 }, gAudioFrames{ 0 }, gAudioSongFrames{ 0 }, gAudioLoudFrames{ 0 }, gSfxStarted{ 0 }, gAudioLimited{ 0 };
@@ -449,6 +452,7 @@ static void MixSfx(float* out, unsigned int frames)
     for (; r != w; r++) {
         const SfxCommand c = gSfxQueue[r & 63];
         StartVoice(c.sound, c.rate, c.gain, 0, c.pan);
+        gDuckTo = std::max(gDuckTo, c.duck);
         gSfxStarted.fetch_add(1, std::memory_order_relaxed);
     }
     gSfxRead.store(r, std::memory_order_release);
@@ -466,6 +470,20 @@ static void MixSfx(float* out, unsigned int frames)
     } else {
         gMetroFrame = 0;
     }
+
+    // The song steps back for a moment under a drum, over a millisecond so it
+    // does not click, and is back within a tenth of a second: the hit is felt
+    // without having to be louder than everything else. `out` holds only the
+    // song at this point.
+    if (gDuckTo > 0.001f || gDuck > 0.001f) {
+        const float in = 1.0f - std::exp(-1.0f / (0.001f * gPlayer.sampleRate)), back = std::exp(-1.0f / (0.035f * gPlayer.sampleRate));
+        for (unsigned int i = 0; i < frames; i++) {
+            gDuck += (gDuckTo - gDuck) * in;
+            gDuckTo *= back;
+            out[2 * i] *= 1.0f - gDuck;
+            out[2 * i + 1] *= 1.0f - gDuck;
+        }
+    } else gDuck = gDuckTo = 0.0f;
 
     for (SfxVoice& v : gSfxVoices) {
         if (!v.data) continue;
@@ -623,16 +641,63 @@ static bool PadMenu(int key)
 static bool Key(int key) { return gState == gFrameState && (IsKeyPressed(key) || PadMenu(key)); }
 
 // Queues a sound effect. `semitones` shifts its pitch; `gain` is relative to the sound's own level.
-static void PlaySfx(int sound, float semitones = 0.0f, float gain = 1.0f, float pan = 0.0f)
+static void PlaySfx(int sound, float semitones = 0.0f, float gain = 1.0f, float pan = 0.0f, float duck = 0.0f)
 {
-    // The song is what matters: every effect sits well under it. Hits are a soft
-    // touch, the layered snap and the perfect-hit twinkle only a hint.
-    static const float kLevel[SFX_COUNT] = { 0.7f, 0.6f, 0.55f, 0.5f, 0.18f, 0.3f, 0.35f, 0.35f, 0.5f, 0.22f, 0.15f, 0.13f };   // hop bat swat ring twinkle miss milestone click purr snap tap squeak
+    // Menus, milestones and the like sit under the song. The drums (the last
+    // four) are meant to be felt: see PlayHit.
+    static const float kLevel[SFX_COUNT] = { 0.7f, 0.6f, 0.55f, 0.5f, 0.18f, 0.3f, 0.35f, 0.35f, 0.5f, 0.22f, 0.15f, 0.13f, 3.9f, 3.6f, 2.9f, 3.5f };   // hop bat swat ring twinkle miss milestone click purr snap tap squeak don clap ka crash
     if (gSim || gCfg.sfx <= 0 || gSfxData[sound].empty()) return;
     const unsigned w = gSfxWrite.load(std::memory_order_relaxed);
     if (w - gSfxRead.load(std::memory_order_acquire) >= 64) return;
-    gSfxQueue[w & 63] = SfxCommand{ sound, powf(2.0f, semitones / 12.0f), gain * kLevel[sound] * 0.24f * (gCfg.sfx / 10.0f), pan };
+    gSfxQueue[w & 63] = SfxCommand{ sound, powf(2.0f, semitones / 12.0f), gain * kLevel[sound] * 0.24f * (gCfg.sfx / 10.0f), pan, duck };
     gSfxWrite.store(w + 1, std::memory_order_release);
+}
+
+// How loud the song itself is: the level of its fuller moments, against that
+// of a typical modern track. Set when a song is loaded.
+static float gSongLoud = 1.0f;
+static float SongLoudness(const int16_t* pcm, uint64_t frames, int sampleRate)
+{
+    const uint64_t block = (uint64_t)std::max(1, sampleRate * 2 / 5);
+    std::vector<float> level;
+    for (uint64_t at = 0; at + block <= frames; at += block) {
+        double sum = 0.0;
+        for (uint64_t i = at; i < at + block; i += 4) { const double v = (pcm[2 * i] + pcm[2 * i + 1]) / 65536.0; sum += v * v; }
+        level.push_back((float)std::sqrt(sum * 4.0 / (double)block));
+    }
+    if (level.empty()) return 1.0f;
+    std::nth_element(level.begin(), level.begin() + level.size() * 4 / 5, level.end());
+    return level[level.size() * 4 / 5] / 0.22f;
+}
+
+// How loud hits are, against the volume the player has chosen for them. They
+// follow the song's own loudness and the music's volume, each part of the way:
+// they hold their own in a dense drop and do not drown a quiet song.
+static float HitLevel() { return powf(std::max(0.1f, gCfg.music / 10.0f), 0.35f) * std::clamp(powf(gSongLoud, 0.7f), 0.55f, 1.3f); }
+
+// The sound of a hit, for one of the four actions: `touch` is how good it was.
+static void PlayHit(int action, float touch, float semitones, float pan = 0.0f)
+{
+    if (gCfg.hitSet == 0) {
+        const float level = touch * HitLevel();
+        PlaySfx(SFX_DON + action, 0.0f, level, pan, 0.34f * std::min(1.0f, level) * std::min(1.0f, gCfg.sfx / 7.0f) * (action == 0 || action == 3 ? 1.0f : 0.7f));
+        return;
+    }
+    // The soft set: an instrument for each action, always on the same note of
+    // the song's key, over a crisp snap tuned a little differently for each.
+    static const float kSnapPitch[4] = { -4.0f, 0.0f, 5.0f, 2.0f };
+    const float level = 2.0f * HitLevel();
+    PlaySfx(SFX_HOP + action, semitones, level * touch, pan);
+    PlaySfx(SFX_SNAP, kSnapPitch[action], level * (0.2f + 0.8f * touch), pan);
+}
+
+// A key pressed with nothing in reach. The drums answer all the same, only
+// softer, the way a real one would; the soft set gives a muted tap.
+static void PlayEmptyHit(int action, float pan = 0.0f)
+{
+    static const float kTapPitch[4] = { -5.0f, 0.0f, 4.0f, 7.0f };
+    if (gCfg.hitSet == 0) PlayHit(action == 3 ? 2 : action, 0.42f, 0.0f, pan);
+    else PlaySfx(SFX_TAP, kTapPitch[action], 1.5f, pan);
 }
 
 static SongAnalysis gSong;
@@ -767,6 +832,7 @@ struct LoadJob {
     std::string error, name, path, note;
     Pcm pcm;
     int sampleRate = 0;
+    float loud = 1.0f;   // see SongLoudness
     SongAnalysis song;
     std::vector<std::string> walk;          // songs of a long walk; empty for a single song
     std::vector<double> segStart;           // results for a long walk
@@ -2473,6 +2539,7 @@ static void LoadWorker(std::string path, bool demo)
     gJob.pcm.Free();
     if (!gJob.walk.empty()) {
         LoadWalk();
+        if (gJob.pcm.data) gJob.loud = SongLoudness(gJob.pcm.data, gJob.pcm.frames, gJob.sampleRate);
         gJob.ok = gJob.error.empty();
         gJob.stage.store(3);
         return;
@@ -2499,6 +2566,7 @@ static void LoadWorker(std::string path, bool demo)
         else if (gJob.song.charts[DIFF_NORMAL].time.size() < 8)
             gJob.error = "Could not find enough rhythm in that track.";
     }
+    if (gJob.pcm.data) gJob.loud = SongLoudness(gJob.pcm.data, gJob.pcm.frames, gJob.sampleRate);
     gJob.ok = gJob.error.empty();
     gJob.stage.store(3);
 }
@@ -2680,6 +2748,7 @@ static void FinishLoad()
     gSong = std::move(gJob.song);
     gSongName = gJob.name;
     gSongPath = gJob.path;
+    gSongLoud = gJob.loud;
     gSegStart = gJob.segStart;
     gSegName = gJob.segName;
     {   // move the hit sounds to the song's key (its major scale, which a minor key shares with its relative major)
@@ -3275,7 +3344,7 @@ static void Judge(int note, double error, double t)
             gCatnipStart = gScene.time;
             gCatnip = 0.0f;   // it fills again from nothing
             gCatnipCount++;
-            PlaySfx(SFX_MILESTONE, HitPitch(0.0f) + 12.0f, 0.9f);
+            PlaySfx(SFX_MILESTONE, HitPitch(0.0f) + 12.0f, 1.8f * HitLevel());
             KickCamera(0.0f, 0.0f, 0.0f, 38.0f);
             if (gLog) fprintf(gLog, "catnip: gauge full at %.2f s, double points until %.2f s\n", t, until);
         }
@@ -3306,19 +3375,15 @@ static void Judge(int note, double error, double t)
     if (gPaws) for (int k = gPawPrev[note]; k >= 0; k = gPawPrev[k]) rally++;
     Burst(at, colour, j == J_PERFECT ? 8 : j == J_GREAT ? 6 : 4);
 
-    // Each action has its own instrument, always on the same note of the song's
-    // key: a steady touch under the music, not a second tune on top of it.
     const float semitones = HitPitch(0.0f);
     const bool mouse = gPaws && (gPawPrev[note] >= 0 || gPawNext[note] >= 0);
-    const float pan = gPaws ? PawSide(note) * kPawPan : 0.0f, touch = j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.75f : 0.5f;
+    const float pan = gPaws ? PawSide(note) * kPawPan : 0.0f, touch = j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.9f : 0.75f;   // even a loose hit is a hit
     if (mouse) {   // always the kalimba, climbing as it goes back and forth, in fifths and octaves that fit any key; and a squeak as it takes off
         static const float kRallyPitch[5] = { -12.0f, -5.0f, 0.0f, 7.0f, 12.0f };
-        PlaySfx(SFX_SWAT, semitones + kRallyPitch[std::min(rally, 4)], touch, pan);
-        if (PawNextLive(note) >= 0) PlaySfx(SFX_SQUEAK, 1.5f * rally, 1.0f, pan);
-    } else PlaySfx(SFX_HOP + (gPaws ? gPawSound[note] : action), semitones, touch, pan);   // with two paws, the instrument the drum would have on a walk
-    // Under it, a crisp snap tuned a little differently for each action: what makes a press feel like it landed.
-    static const float kSnapPitch[ACT_COUNT] = { -4.0f, 0.0f, 5.0f, 2.0f };
-    PlaySfx(SFX_SNAP, kSnapPitch[action], j == J_PERFECT ? 1.0f : j == J_GREAT ? 0.8f : 0.6f, pan);
+        PlayHit(PawSide(note) < 0 ? 0 : 1, 0.75f * touch, semitones, pan);
+        PlaySfx(SFX_SWAT, semitones + kRallyPitch[std::min(rally, 4)], (gCfg.hitSet == 0 ? 3.2f : 1.6f) * HitLevel() * touch, pan);
+        if (PawNextLive(note) >= 0) PlaySfx(SFX_SQUEAK, 1.5f * rally, 2.5f * HitLevel(), pan);
+    } else PlayHit(gPaws ? gPawSound[note] : action, touch, semitones, pan);   // with two paws, the sound the drum would have on a walk
 
     // The camera answers each action differently: it bounces with a hop,
     // lunges with a bat, tips with a swat and sways with a bell.
@@ -3348,7 +3413,7 @@ static void Judge(int note, double error, double t)
             if (!catnip) gCatnip = std::min(1.0f, gCatnip + 0.125f);
             gRallyShown = rally + 1;
             gRallyAge = 0.0f;
-            PlaySfx(SFX_TWINKLE, HitPitch(7.0f), 1.0f);
+            PlaySfx(SFX_TWINKLE, HitPitch(7.0f), 2.2f * HitLevel());
             Celebrate(at, 8, 3);
             AddRing(at, Vector3{ 1.0f, 0.93f, 0.6f }, 1.5f, 0.5f, true, 0.05f);
             if (gLog) fprintf(gLog, "rally note %3d  the mouse was sent back %d time(s) and away\n", note, rally);
@@ -3390,7 +3455,7 @@ static void Judge(int note, double error, double t)
     if (gCombo == 10 || gCombo == 25 || gCombo == 50 || (gCombo >= 100 && gCombo % 50 == 0)) {
         gMilestone = gCombo;
         gMilestoneAge = 0.0f;
-        PlaySfx(SFX_MILESTONE, HitPitch(0.0f));
+        PlaySfx(SFX_MILESTONE, HitPitch(0.0f), 2.0f * HitLevel());
         KickCamera(0.0f, 0.0f, 0.0f, 42.0f);   // lean in for the big moments
         Celebrate(Vector3{ gScene.worldX + 0.4f, PathHeight(gScene.worldX) + 1.4f, 0.2f }, 10, 8);
     }
@@ -3409,7 +3474,7 @@ static void Miss(int note, double t)
     CatDo(ACT_STUMBLE);
     if (gPaws && gPawNext[note] >= 0 && gChart->time[gPawNext[note]] - t < 0.25)   // no time to hop over: it got away, and that is one miss, not one for every hit left
         for (int k = gPawNext[note]; k >= 0; k = gPawNext[k]) if (!gNoteState[k]) gNoteState[k] = 5;
-    PlaySfx(SFX_MISS);
+    PlaySfx(SFX_MISS, 0.0f, 3.0f * HitLevel());
     if (gLog) fprintf(gLog, "miss  note %3d  key %s%s\n", note, ActionKey(gNoteAction[note]),
                       note < (int)gRobotPlan.size() && std::isnan(gRobotPlan[note]) ? "  (on purpose)" : "  (NOT PLANNED)");
     gRig.flip = -gRig.flip;
@@ -3432,23 +3497,22 @@ static void Press(int action, double t)
         Judge(i, d, t);
         return;
     }
-    static const float kTapPitch[ACT_COUNT] = { -5.0f, 0.0f, 4.0f, 7.0f };   // nothing in reach: a soft tap, so the key always answers
-    if (gPaws) {
+    if (gPaws) {   // nothing in reach: the key answers all the same
         const int side = action == ACT_SWAT ? 1 : -1;
         gRallyClean = false;
         for (int i = gHead; i < n && gChart->time[i] - t < 0.25; i++) {   // a toy is right there, on the other side
             if (gNoteState[i] || gNoteAction[i] == action || !PawInPlay(i) || gChart->time[i] - t < -kGood) continue;
             gPawOops = 0.0f;
             if (!CatnipOn(t)) gCatnip = std::max(0.0f, gCatnip - 0.03f);
-            PlaySfx(SFX_TAP, -9.0f, 1.8f, side * kPawPan);
+            PlaySfx(SFX_MISS, 5.0f, 2.2f * HitLevel(), side * kPawPan);
             const Vector3 at = PawSpot(side);
             for (int k = 0; k < 3; k++) AddSpark(at, Vector3{ side * (0.4f + Rand01()), 0.4f + Rand01() * 0.6f, 0 }, Vector3{ 0.75f, 0.76f, 0.85f }, 0.3f, SPARK_PUFF, 0.07f + Rand01() * 0.04f, 0.0f);
             return;
         }
-        PlaySfx(SFX_TAP, kTapPitch[action], 1.0f, side * kPawPan);
+        PlayEmptyHit(side < 0 ? 0 : 2, side * kPawPan);
         return;
     }
-    PlaySfx(SFX_TAP, kTapPitch[action]);
+    PlayEmptyHit(action);
 }
 
 static float Accuracy()
@@ -3590,7 +3654,7 @@ static void UpdatePlaying(double t)
             gHoldsDone++;
             gStreak += 0.5f;
             gJoyKick = 1.0f;
-            PlaySfx(SFX_TWINKLE, HitPitch(7.0f), 1.0f);
+            PlaySfx(SFX_TWINKLE, HitPitch(7.0f), 2.2f * HitLevel());
             Burst(at, kActionColor[ACT_BAT], 8);
             AddRing(at, kActionColor[ACT_BAT], 1.1f, 0.5f, true);
             if (gLog) fprintf(gLog, "hold  note %3d  kept down for the whole %.2f s -> bonus\n", gHoldNote, HoldOf(gHoldNote));
@@ -3605,7 +3669,7 @@ static void UpdatePlaying(double t)
             gScore += 12;
             Burst(at, kActionColor[ACT_BAT], 1);
             const int step = (int)((t - from) / 0.3);
-            if (((int)((t - from) / 0.3) & 1) == 0) PlaySfx(SFX_TWINKLE, HitPitch(SfxStreakSemitones(step)), 0.15f);
+            if (((int)((t - from) / 0.3) & 1) == 0) PlaySfx(SFX_TWINKLE, HitPitch(SfxStreakSemitones(step)), 0.4f * HitLevel());
         }
     }
 
@@ -7340,9 +7404,15 @@ static void DrawSettings()
             row("Music", "how loud your song plays");
             Pips(right, y, 10, gCfg.music);
             next();
-            row("Sound effects", "the little notes when you hit");
+            const int sfxWas = gCfg.sfx, setWas = gCfg.hitSet;
+            row("Sound effects", "how loud your hits are");
             Pips(right, y, 10, gCfg.sfx);
             next();
+            static const char* kHitSets[2] = { "Drums", "Soft" };
+            row("Hit sounds", "drums you can feel, or soft little notes");
+            Choice(right, y, kHitSets, 2, gCfg.hitSet);
+            next();
+            if (gCfg.sfx != sfxWas || gCfg.hitSet != setWas) PlayHit(0, 1.0f, 0.0f);   // so you hear what you chose
             row("Audio offset", "raise it if things arrive before the beat");
             stepper(TextFormat(L("%+d ms"), gCfg.offsetMs), delta);
             gCfg.offsetMs = std::clamp(gCfg.offsetMs + delta * 5, -300, 300);
@@ -7389,7 +7459,7 @@ static void DrawSettings()
                     for (int a = 0; a < 4; a++) if (a != gBinding && gCfg.keys[a] == key) gCfg.keys[a] = gCfg.keys[gBinding];   // swap with whoever had it
                     gCfg.keys[gBinding] = key;
                     ApplyKeys();
-                    PlaySfx(SFX_HOP + gBinding);
+                    PlayHit(gBinding, 1.0f, 0.0f);
                     gBinding = -1;
                 } else if (key) PlaySfx(SFX_MISS, 0.0f, 0.5f);
             }
@@ -8010,7 +8080,7 @@ static int SelfTest()
     const double elapsed = NowSeconds() - start;
     printf("demo track: %.1f s, analyzed in %.0f ms\n", song.duration, elapsed * 1000.0);
 
-    static const char* kSfxName[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap", "squeak" };
+    static const char* kSfxName[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap", "squeak", "don", "clap", "ka", "crash" };
     std::vector<float> sfx[SFX_COUNT];
     BuildSfx(sfx);
     for (int i = 0; i < SFX_COUNT; i++) {
