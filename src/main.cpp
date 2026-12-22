@@ -680,7 +680,7 @@ static float   gLastError = 0.0f;
 // Catnip time: a gauge fills with good hits; full, it gives eight bars of
 // double points and an even livelier world.
 static float  gCatnip = 0.0f;           // 0..1
-static double gCatnipUntil = -1.0;      // song time it lasts until
+static double gCatnipUntil = -kLeadIn;  // song time it lasts until
 static float  gCatnipStart = -9.0f;     // when it began (animation time), for the banner
 static int    gCatnipCount = 0;
 static bool   CatnipOn(double t) { return t < gCatnipUntil; }
@@ -2800,7 +2800,7 @@ static void StartGame()
     gStreak = gJoy = gJoyKick = 0.0f;
     gMilestoneAge = 9.0f;
     gCatnip = 0.0f;
-    gCatnipUntil = -1.0;
+    gCatnipUntil = -kLeadIn;   // not on yet, not even in the lead-in
     gCatnipStart = -9.0f;
     gCatnipCount = 0;
     for (HitMark& m : gHitMarks) m.at = -99.0f;
@@ -6357,7 +6357,7 @@ static void DrawResults()
         } else if (gEarn.goals > 0 && gEarn.levelAfter == gEarn.levelBefore) {
             const bool all = (gDaily.done & 8) != 0;
             std::string line = all ? TextFormat(L("all of today's goals done!  +%d fish"), gEarn.goalFish)
-                                   : TextFormat(gEarn.goals > 1 ? "%d goals done  +%d fish" : "goal done  +%d fish", gEarn.goals > 1 ? gEarn.goals : gEarn.goalFish, gEarn.goalFish);
+                                   : TextFormat(L(gEarn.goals > 1 ? "%d goals done  +%d fish" : "goal done  +%d fish"), gEarn.goals > 1 ? gEarn.goals : gEarn.goalFish, gEarn.goalFish);
             const int w = MeasureText(line.c_str(), 10) + 34;
             Card(cx - w / 2, top + 212, w, 20, kPeach, kPeachLine, false);
             Paw2((float)(cx - w / 2 + 12), (float)top + 223, 4.5f, kCoral);
