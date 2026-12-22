@@ -366,9 +366,22 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
 .i-yarn { background-image: url(icons/yarn.svg); }
 .i-fly { background-image: url(icons/fly.svg); }
 .i-bell { background-image: url(icons/bell.svg); }
+.i-mouse { background-image: url(icons/mouse.svg); }
+.i-yarn-blue { background-image: url(icons/yarn-blue.svg); }
+/* Two Paws: three stops instead of four, and the mouse hops. */
+.lane-3 { grid-template-columns: repeat(3, 1fr); max-width: 900px; margin: 0 auto; }
+.lane-3::before {
+  background-image: repeating-linear-gradient(90deg, transparent 0 calc(16.666% - 3px), rgba(255, 255, 255, .5) calc(16.666% - 3px) 16.666%);
+  background-position: calc(8.333% + 1.5px) 0;
+}
+.c-mouse { --accent: #96e2b0; }
+.c-mouse .spot::before { animation-delay: .6s; }
+.keycap-wide { width: auto; padding: 0 12px; }
+.sub-keys { margin-top: -22px; }
 @media (max-width: 900px) {
   .lane { grid-template-columns: repeat(2, 1fr); row-gap: 36px; }
   .lane::before { display: none; }
+  .lane-3 { grid-template-columns: 1fr; }
   .spot { background: var(--path); border-radius: 50%; width: 132px; height: 132px; }
 }
 
@@ -469,6 +482,7 @@ h1, h2, h3 { font-family: "Pixelify Sans", "Nunito", sans-serif; font-weight: 70
 }
 .trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; max-width: 1000px; margin: 0 auto; }
+.steps + .pair { margin: 48px auto 36px; }
 @media (max-width: 760px) { .pair { grid-template-columns: 1fr; max-width: 560px; } }
 @media (max-width: 760px) { .trio { grid-template-columns: 1fr; max-width: 520px; margin: 0 auto; } }
 

@@ -2,6 +2,32 @@
 
 Newest entries first.
 
+## 2026-12-21: your own songs in the browser
+<!-- picture: song-list.png -->
+
+The browser version only had the demo song, which rather missed the point of a game about your music. Now you can open your own songs there too: use the button under the game, drop files on it, or press `O` in the song list. MP3, OGG, WAV and FLAC work, a few at a time if you like, and so do long walks.
+
+Nothing gets uploaded. The page reads the file on your computer and hands it to the game, and it's gone when you close the page. The game stands still for a couple of seconds while it listens to a new song, because a web page has no second thread to do that on.
+
+The website caught up with the game as well: Two Paws has its own section, and there are new pictures of the song list.
+
+## 2026-12-21: two paws
+<!-- picture: two-paws.png -->
+
+There's a second way to play, with only two buttons. The cat sits on a flying cushion looking at you, and balls of yarn roll in from both sides, one paw for each. Kicks come from the left and snares from the right. Press `M` in the song list and any song can be played like this, with its own records.
+
+Two buttons get old quickly, so there's a toy mouse. Hit it and it leaps over the cat, and the other paw has to catch it on the next beat, back and forth, up to five times. It turns up where the music gives it a reason, like when a song gets louder or a phrase ends, and a long note sends it up high for as long as the note lasts.
+
+The first version worked but had plenty wrong with it:
+
+- On Playful the kick and the snare often landed on the same paw, because the beat is found to within a few milliseconds and those few decided the side. Gaps are rounded to the beat now.
+- The mouse came every four bars, like clockwork.
+- If you missed the mouse, there was nothing to do until the next toy. Now it hops over by itself and you can carry on.
+- You could do well without looking, just by tapping left, right, left, right. Sometimes the same side comes twice now.
+- From the front, the fluff on the cat's cheeks looked like two raised fists, and its happy squint looked cross. It smiles properly now, and its tail curls out to the side where you can see it.
+
+One fix for the normal walks too: every song used to open with a second of catnip nobody had earned.
+
 ## 2026-12-05: levels with a shape
 
 The levels follow the songs now, but long stretches could still feel flat, so this round gave them a shape.
