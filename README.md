@@ -214,6 +214,7 @@ The long version is in [docs/how-it-works.md](docs/how-it-works.md), and the sto
 
 ```
 src/main.cpp          game loop, renderer, UI
+src/opening.h         how the menu arrives: a ball of yarn plays the title
 src/analysis.cpp      onset detection, chart generation, demo track
 src/melody.cpp        following the voice or the lead
 src/sfx.cpp           synthesized sound effects

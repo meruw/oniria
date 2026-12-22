@@ -85,7 +85,7 @@ static const int kLaneAction[DIFF_COUNT][4] = {
 static const int   kActionCount[DIFF_COUNT] = { 2, 3, 4 };
 static const char* kDiffName[DIFF_COUNT] = { "Cozy", "Playful", "Zoomies" };
 
-enum State { ST_MENU, ST_LOADING, ST_READY, ST_PLAYING, ST_PAUSED, ST_COUNTDOWN, ST_RESULTS, ST_WARDROBE, ST_SETTINGS, ST_CALIBRATE, ST_HOME, ST_ALBUM, ST_SONGS, ST_INTRO };
+enum State { ST_MENU, ST_LOADING, ST_READY, ST_PLAYING, ST_PAUSED, ST_COUNTDOWN, ST_RESULTS, ST_WARDROBE, ST_SETTINGS, ST_CALIBRATE, ST_HOME, ST_ALBUM, ST_SONGS };
 enum Judgement { J_PERFECT, J_GREAT, J_GOOD, J_MISS };
 
 // ---------------------------------------------------------------------------
@@ -2816,11 +2816,9 @@ static double LobbyStart()
     return gSong.duration > 60.0 ? gSong.duration * 0.3 : 0.0;
 }
 
-namespace intro { static bool Opening(); }   // see intro.h
-
 static bool InLobby()
 {
-    return gState == ST_INTRO ? intro::Opening() : gState == ST_MENU || gState == ST_SONGS || gState == ST_WARDROBE || gState == ST_HOME || gState == ST_ALBUM || gState == ST_SETTINGS;
+    return gState == ST_MENU || gState == ST_SONGS || gState == ST_WARDROBE || gState == ST_HOME || gState == ST_ALBUM || gState == ST_SETTINGS;
 }
 
 // Runs the lobby music: loads what is wanted, fades it in and out, loops it.
@@ -5943,6 +5941,8 @@ static void SlantCard(float x, float y, float w, float h, float slant, Color fil
     Slant(x, y, w, h, slant, fill);
 }
 
+#include "opening.h"
+
 // The title: each letter bobs on its own, and the O has cat ears.
 static void DrawTitle(int cx, int y, int size)
 {
@@ -5952,26 +5952,31 @@ static void DrawTitle(int cx, int y, int size)
     for (int i = 0; i < 6; i++) { widths[i] = MeasureText(kLetters[i], size); total += widths[i] + (i ? gap : 0); }
     const float u = size / 50.0f;
     int x = cx - total / 2;
+    opening::gTall = (float)size;
     for (int i = 0; i < 6; i++) {
         const int ly = y + (int)lroundf(3.0f * sinf(gScene.time * 2.2f - i * 0.7f)) - (int)(3.0f * gScene.beat);
+        const float tall = opening::Pop(opening::Since(opening::LetterAt(i)));
+        const Color ink = opening::LetterColour(i);
+        opening::gSpots[i] = Vector2{ x + widths[i] * 0.5f, y + size * 0.86f };
+        if (tall <= 0.0f) { x += widths[i] + gap; continue; }   // the ball has not landed there yet
+        opening::Around(opening::gSpots[i].x, ly + size * 0.86f, 1.0f + 0.45f * (1.0f - tall), tall);
         if (i == 0) {
             for (int side = 0; side < 2; side++) {
                 const float edge = side ? (float)(x + widths[0]) : (float)x, in = side ? -1.0f : 1.0f, top = (float)ly;
                 const Vector2 a = { edge + in * 1 * u, top + 9 * u }, b = { edge + in * 5 * u, top - 13 * u }, c = { edge + in * 17 * u, top + 5 * u };
                 DrawTriangle(Vector2{ a.x - in * 3, a.y + 2 }, Vector2{ b.x - in * 1, b.y - 4 }, Vector2{ c.x + in * 4, c.y + 1 }, kCocoa);
-                DrawTriangle(a, b, c, kInk);
+                DrawTriangle(a, b, c, ink);
                 DrawTriangle(Vector2{ a.x + in * 4 * u, a.y - 2 * u }, Vector2{ b.x + in * 1 * u, b.y + 7 * u }, Vector2{ c.x - in * 4 * u, c.y - 1 * u }, Color{ 250, 170, 180, 255 });
             }
         }
         for (int ox = -2; ox <= 2; ox++)
             for (int oy = -2; oy <= 3; oy++)
                 if (ox || oy) DrawText(kLetters[i], x + ox, ly + oy, size, kCocoa);
-        DrawText(kLetters[i], x, ly, size, kInk);
+        DrawText(kLetters[i], x, ly, size, ink);
+        rlPopMatrix();
         x += widths[i] + gap;
     }
 }
-
-#include "intro.h"
 
 static void PickSong(int index, bool watch = false)
 {
@@ -6019,8 +6024,10 @@ static void DrawMenu()
     const int shelfW = 240, shelfX = gVW - shelfW - 12, shelfY = 16, shelfH = gVH - 32;
     const int leftCx = shelfX / 2, titleSize = shelfX >= 330 ? 50 : 40;
     DrawTitle(leftCx, 34, titleSize);
-    Text("a cozy walk through your music", leftCx, 40 + titleSize, 10, kInk);
+    Text("a cozy walk through your music", leftCx, 40 + titleSize, 10, Fade(kInk, opening::Shown(0.95f)));
 
+    rlPushMatrix();
+    rlTranslatef(-opening::Away(0.3f) * (leftCx + 130), 0, 0);
     {   // Today's goals.
         EnsureToday();
         const int w = 232, x = leftCx - w / 2, y = 53 + titleSize;
@@ -6040,8 +6047,12 @@ static void DrawMenu()
         }
     }
 
+    rlPopMatrix();
+
     // Dress the cat, or change how the game behaves.
     const int by0 = gVH - 62;
+    rlPushMatrix();
+    rlTranslatef(0, opening::Away(0.45f) * 100, 0);
     {   // Level and fish, at a glance.
         int into, span;
         const int level = LevelOf(gProgress.xp, &into, &span), w = 196, x = leftCx - w / 2, y = by0 - 26;
@@ -6064,12 +6075,15 @@ static void DrawMenu()
 #else
     Text("Esc pauses  -  F11 fullscreen", leftCx, gVH - 16, 10, kSoft);
 #endif
+    rlPopMatrix();
     if (gState != ST_MENU) return;
 
     {   // On the right, one big button: Play, which opens your songs.
         const float bw = 196, bh = 64, bx = (float)gVW - bw - 34, by = (float)gVH * 0.5f - bh * 0.5f - 6, slant = 14;
         const bool hot = CheckCollisionPointRec(Mouse(), Rectangle{ bx, by, bw + slant, bh });
         const float lift = (hot ? -2.0f : 0.0f) - 2.0f * gScene.beat;   // it nods with the music
+        const float grown = opening::Pop(opening::Since(opening::kPlay), 15.0f);
+        opening::Around(bx + bw * 0.5f, by + bh * 0.5f, grown, grown);
         Slant(bx + 7, by + 7, bw, bh, slant, Fade(kCocoa, 0.85f));
         SlantCard(bx, by + lift, bw, bh, slant, hot ? kCoralHot : kCoral, kCoralLine);
         const char* play = L("Play");
@@ -6078,14 +6092,18 @@ static void DrawMenu()
         Text(play, (int)(bx + slant * 0.5f + bw * 0.5f) - tw / 2 + 12, (int)(by + lift) + 12, 40, kCream, 0, false);
         const float ax = bx + slant * 0.5f + bw * 0.5f - tw / 2 - 14, ay = by + lift + bh * 0.5f;
         DrawTriangle(Vector2{ ax - 8, ay - 11 }, Vector2{ ax - 8, ay + 11 }, Vector2{ ax + 9, ay }, kCream);
+        opening::gButton = Vector2{ ax, ay };
+        rlPopMatrix();
 #ifndef __EMSCRIPTEN__
-        Text("or drop files or a folder here", (int)(bx + bw * 0.5f + slant * 0.5f), (int)(by + bh + 16), 10, kInk, 1);
+        Text("or drop files or a folder here", (int)(bx + bw * 0.5f + slant * 0.5f), (int)(by + bh + 16), 10, Fade(kInk, opening::Shown(opening::kPlay + 0.2f)), 1);
 #endif
         if ((hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && gState == gFrameState) || Key(KEY_ENTER) || Key(KEY_SPACE)) {
             PlaySfx(SFX_CLICK);
             gState = ST_SONGS;
         }
     }
+    opening::DrawSpecks();
+    opening::DrawBall();
     if (gLobbyPlaying && LobbyKey(gLobbyWant) == gSongPath && gScene.time - gNowPlayingAt > 5.0f) {   // what the lobby is playing, small, top right
         const std::string name = Fit(gSongPath == kDemoKey ? L("Demo track") : gSongName, 10, 180);
         const int right = gVW - 10, w = MeasureText(name.c_str(), 10);
@@ -7728,14 +7746,6 @@ static void DrawOverlays()
 
 static void DrawFrame(double t)
 {
-    if (gState == ST_INTRO) {   // the film has a sheet of its own; here is only the menu behind its window, drawn but not yet listening
-        if (!intro::Opening()) return;
-        RenderWorld(t);
-        gState = ST_MENU; gFrameState = ST_INTRO;
-        DrawMenu();
-        gState = gFrameState = ST_INTRO;
-        return;
-    }
     if (gState == ST_HOME) {
         if (gHomeShown[0] < 0) BuildHome(gProgress.home);
         RenderHome();
@@ -8298,11 +8308,11 @@ int main(int argc, char** argv)
     //                                 prints the tempo, bars and charts found in a song; --dump writes every note (difficulty, time, action, hold, 1 for the melody)
     // --list-folder <folder>          lists the songs "Add a folder" would find there
     // --sfx-demo <wav>                writes a short audition of the sound effects
-    // --shot <png> [--view menu|ready|play|pause|results|wardrobe|settings|intro] [--at <seconds>] [--size WxH]
+    // --shot <png> [--view menu|ready|play|pause|results|wardrobe|settings] [--at <seconds>] [--size WxH]
     //              [--diff 0..2] [--scenery 0..5] [--variant 0..2] [--cat 0..6] [--hat n] [--neck n] [--back n]
     //              [--tab 0..3] [--closeup] [--unlock-all] [--count] [--seq n] [--seq-step frames]
-    //              [--fish n] [--xp n] [--sel n] [--human] [--look n] [--ending n]   (the last two choose the opening film's colours and how the name arrives)
-    //              views also: wardrobe, settings, calibrate, tutorial, home, timing, practice
+    //              [--fish n] [--xp n] [--sel n] [--human]
+    //              views also: wardrobe, settings, calibrate, tutorial, home, timing, practice, opening
     // --paws [song files]             chooses Two Paws and starts with the demo, or with the songs given; also works with --shot and --robot
     // --robot <log> [--practice] [--layout 0..2] [--no-chords] [song files]
     //                                 end-to-end test: plays the demo (or the songs) with real key presses, silently, and logs what it measured;
@@ -8315,7 +8325,7 @@ int main(int argc, char** argv)
     static std::string shotView = "play";
     static double shotAt = 12.0;
     static int winW = 1280, winH = 720, shotDiff = -1, shotScenery = -1, shotCat = -1, seqLeft = 0, seqStep = 2, seqIndex = 0;
-    static int shotFish = -1, shotXp = -1, shotLook = 0, shotEnd = 0;
+    static int shotFish = -1, shotXp = -1;
     static bool robotCalibrate = false, robotLesson = false, shotToday = false;
     static int shotHomeTab = HOME_RUG, shotHomeSel = -1, shotDoing = -1, shotQueue = 0, shotPick = -1, layoutArg = -1;
     static bool noChords = false, startPaws = false;
@@ -8350,8 +8360,6 @@ int main(int argc, char** argv)
         else if (!strcmp(argv[i], "--back") && i + 1 < argc) gCfg.back = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tab") && i + 1 < argc) { gSettingsTab = std::clamp(atoi(argv[++i]), 0, 4); gWardrobeTab = std::min(gSettingsTab, 3); }
         else if (!strcmp(argv[i], "--unlock-all")) gUnlockAll = true;
-        else if (!strcmp(argv[i], "--look") && i + 1 < argc) shotLook = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--ending") && i + 1 < argc) shotEnd = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--fish") && i + 1 < argc) shotFish = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--xp") && i + 1 < argc) shotXp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--sel") && i + 1 < argc) gWardrobeSel = atoi(argv[++i]);
@@ -8491,8 +8499,7 @@ int main(int argc, char** argv)
     static int shotFrames = 0, shotHold = -1;
     if (gSim) {
         gCfg.watch = true;
-        if (shotView == "intro") { gState = ST_INTRO; intro::Start((float)shotAt, shotLook, shotEnd); }
-        else if (shotView == "wardrobe") gState = ST_WARDROBE;
+        if (shotView == "wardrobe") gState = ST_WARDROBE;
         else if (shotView == "songs") gState = ST_SONGS;
         else if (shotView == "settings") gState = ST_SETTINGS;
         else if (shotView == "album") { gState = ST_ALBUM; gBakeCards = true; gAlbumSel = std::clamp(shotHomeSel, 0, kPlaces - 1); }
@@ -8513,6 +8520,7 @@ int main(int argc, char** argv)
             if (gCal.phase == 1) { gCal.late.assign(7, 0.05f); gMetroCount.store(9); }
             if (gCal.phase == 2) { gCal.enough = true; gCal.median = 0.062f; gCal.spread = 0.012f; gCal.suggest = 60; }
         }
+        else if (shotView == "opening") opening::Start(false);   // --at is the second of it
         else if (shotView != "menu") {
             gWantTutorial = shotView == "tutorial";
             if (songPaths.size() > 1) { gQueue = songPaths; BeginLoadWalk(); }
@@ -8534,10 +8542,7 @@ int main(int argc, char** argv)
     } else if (startPaws) {
         gCfg.watch = false;
         BeginLoad("", true);
-    } else if (gCfg.motion > 0) {   // nothing to open: the film, unless the player wants things still
-        gState = ST_INTRO;
-        intro::Start();
-    }
+    } else if (gCfg.motion > 0) opening::Start(true);   // nothing to open, so the menu comes first; not for players who want things still
     std::thread robot;
     if (gLog) robot = std::thread(robotCalibrate ? RobotCalibrate : RobotThread, GetWindowHandle());
     static const double robotStart = NowSeconds();
@@ -8577,7 +8582,7 @@ int main(int argc, char** argv)
             if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
             if (IsFileDropped()) {
                 FilePathList files = LoadDroppedFiles();
-                if (files.count > 0 && (gState == ST_INTRO || gState == ST_MENU || gState == ST_SONGS || gState == ST_READY || gState == ST_RESULTS)) {
+                if (files.count > 0 && (gState == ST_MENU || gState == ST_SONGS || gState == ST_READY || gState == ST_RESULTS)) {
                     if (PlatformIsFolder(files.paths[0])) { UseFolder(files.paths[0]); gState = ST_SONGS; }
                     else {   // songs go on the shelf, and the song list opens on them
                         std::vector<std::string> dropped;
@@ -8625,18 +8630,16 @@ int main(int argc, char** argv)
             case ST_HOME:
                 UpdateRoomCat(dt);
                 break;
-            case ST_INTRO:
-                if (!gSim && (GetKeyPressed() || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || PadMenu(KEY_ENTER) || PadMenu(KEY_ESCAPE))) intro::Skip();
-                intro::Update(dt);
-                if (intro::Done()) gState = gFrameState = ST_MENU;
-                break;
             default: break;
         }
+        // The menu's arrival gives way to whatever the player does.
+        if (opening::Playing() && (gState != ST_MENU || (!gSim && (GetKeyPressed() || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || PadMenu(KEY_ENTER))))) opening::Stop();
         if (gState != ST_PLAYING) { LaneKeyEvent drop[32]; while (PlatformPollKeys(drop, 32) == 32) {} }
 
         const double lobbyT = UpdateLobby(dt);
         if (gLobbyLive) t = lobbyT;
         UpdateScene(dt, t);
+        opening::Update(dt);
 
         if (gLog && robotCalibrate) {
             if (gRobotFinished || NowSeconds() - robotStart > 60.0) quit = true;
@@ -8721,18 +8724,16 @@ int main(int argc, char** argv)
         }
 
         if (gBakeCards && gState == ST_ALBUM) BakePostcards();
-        if (gState == ST_INTRO) intro::Render(gVW * gPixel, gVH * gPixel); else intro::Free();
         BeginTextureMode(gCanvas);
         DrawFrame(t);
         EndTextureMode();
 
         if (gSim) {
             shotFrames++;
-            if (shotHold < 0 && shotView == "intro") shotHold = 0;   // the film is a function of time: --at is the moment
             if (shotHold < 0) {
                 const bool timed = shotView == "play" || shotView == "pause" || shotView == "results" || shotView == "tutorial" || shotView == "timing" ||
                                    shotView == "practice";
-                if (gState == ST_MENU || gState == ST_SONGS || gState == ST_WARDROBE || gState == ST_SETTINGS || gState == ST_CALIBRATE || gState == ST_HOME || gState == ST_ALBUM || !timed ? shotFrames >= 180 : gSimTime >= shotAt) {
+                if (shotView == "opening" ? opening::gAt >= shotAt || !opening::Playing() : gState == ST_MENU || gState == ST_SONGS || gState == ST_WARDROBE || gState == ST_SETTINGS || gState == ST_CALIBRATE || gState == ST_HOME || gState == ST_ALBUM || !timed ? shotFrames >= 180 : gSimTime >= shotAt) {
                     if (shotView == "pause") { gPausedAt = t; gState = ST_PAUSED; shotHold = 40; }
                     else if (shotView == "results") { FinishGame(); shotHold = 90; }
                     else if (shotView == "timing" || shotView == "practice") {
@@ -8751,21 +8752,9 @@ int main(int argc, char** argv)
                 shotHold--;
             }
             if (shotHold == 0) {
-                Image image = {};
-                if (gState == ST_INTRO) {   // as on screen: the film, smooth, over the big pixels
-                    RenderTexture2D whole = LoadRenderTexture(gVW * gPixel, gVH * gPixel);
-                    BeginTextureMode(whole);
-                    DrawTexturePro(gCanvas.texture, Rectangle{ 0, 0, (float)gVW, -(float)gVH }, Rectangle{ 0, 0, (float)(gVW * gPixel), (float)(gVH * gPixel) }, Vector2{ 0, 0 }, 0.0f, WHITE);
-                    intro::Present(gVW * gPixel, gVH * gPixel);
-                    EndTextureMode();
-                    image = LoadImageFromTexture(whole.texture);
-                    ImageFlipVertical(&image);
-                    UnloadRenderTexture(whole);
-                } else {
-                    image = LoadImageFromTexture(gCanvas.texture);
-                    ImageFlipVertical(&image);
-                    ImageResizeNN(&image, image.width * gPixel, image.height * gPixel);
-                }
+                Image image = LoadImageFromTexture(gCanvas.texture);
+                ImageFlipVertical(&image);
+                ImageResizeNN(&image, image.width * gPixel, image.height * gPixel);
                 // With --seq, several frames are saved a few frames apart: name_0.png, name_1.png, ...
                 std::string path = shotPath;
                 if (seqLeft > 0 || seqIndex > 0) path = path.substr(0, path.rfind('.')) + TextFormat("_%d.png", seqIndex);
@@ -8779,7 +8768,6 @@ int main(int argc, char** argv)
             ClearBackground(BLACK);
             DrawTexturePro(gCanvas.texture, Rectangle{ 0, 0, (float)gVW, -(float)gVH },
                            Rectangle{ 0, 0, (float)(gVW * gPixel), (float)(gVH * gPixel) }, Vector2{ 0, 0 }, 0.0f, WHITE);
-            if (gState == ST_INTRO) intro::Present(gVW * gPixel, gVH * gPixel);
             EndDrawing();
         }
     };
