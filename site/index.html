@@ -11,6 +11,28 @@
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="theme-color" content="#f08090">
+  <!-- The opening film (opening.js). This decides if it plays, before anything is painted: once per
+       visit and on every reload, but not for somebody who asked for less motion or followed a link to
+       a section. The page is covered with the colour of the film's paper until it starts, or for five
+       seconds at most if it never comes. -->
+  <script>
+    (() => {
+      const root = document.documentElement, asked = new URLSearchParams(location.search);
+      const [how] = performance.getEntriesByType("navigation");
+      let seen = false;
+      try { seen = sessionStorage.getItem("film"); } catch (e) { /* no storage: it plays */ }
+      if (how && how.type === "reload") seen = false;
+      const plays = !seen && location.hash.length < 2 && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!plays && !asked.has("film")) return;
+      const papers = ["#241d33", "#090d2d", "#0b221f", "#161525", "#0a0f26"];
+      const look = papers[asked.get("look")] ? asked.get("look") : Math.floor(Math.random() * papers.length);
+      root.dataset.look = look;
+      root.style.setProperty("--film", papers[look]);
+      root.classList.add("film", "film-wait");
+      setTimeout(() => { if (!document.querySelector(".film-sheet")) root.classList.remove("film", "film-wait"); }, 5000);
+    })();
+  </script>
+  <script src="opening.js" defer></script>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
