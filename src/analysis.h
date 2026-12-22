@@ -2,6 +2,8 @@
 // per-frame envelopes that drive the visuals. No dependency on raylib.
 #pragma once
 
+#include "melody.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -13,6 +15,7 @@ struct Chart {
     std::vector<double>  time;   // seconds from the start of the song
     std::vector<uint8_t> lane;   // 0..3
     std::vector<float>   hold;   // seconds to keep the key down after the hit; 0 for an ordinary note
+    std::vector<uint8_t> tune;   // 1 for a note of the melody, whose lane goes up and down with its pitch; may be left empty
 };
 
 struct SongAnalysis {
@@ -21,6 +24,8 @@ struct SongAnalysis {
     // Envelopes sampled every `hop` seconds; sample i describes time envOffset + i * hop.
     std::vector<float> low, mid, high;   // band loudness, roughly 0..1
     std::vector<float> pulse;            // bass onset strength, 0..1 (kick drum hits)
+
+    std::vector<LeadNote> lead;          // the line a listener would sing along to, note by note
 
     // Beat grid, in the same time base as the notes. Empty when the music has
     // no steady pulse to follow; the charts then fall back to onsets alone.

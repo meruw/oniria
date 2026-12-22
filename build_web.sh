@@ -40,7 +40,7 @@ fi
 mkdir -p "$ROOT/build/web"
 em++ -std=c++17 -O2 -ffast-math -fno-finite-math-only -DNDEBUG -DPLATFORM_WEB -Wall -Wno-missing-field-initializers \
     -I"$RAYLIB/include" -I"$ROOT/third_party/dr_libs" \
-    "$ROOT/src/main.cpp" "$ROOT/src/analysis.cpp" "$ROOT/src/sfx.cpp" "$ROOT/src/platform_win.cpp" "$ROOT/src/flac.cpp" \
+    "$ROOT/src/main.cpp" "$ROOT/src/analysis.cpp" "$ROOT/src/melody.cpp" "$ROOT/src/sfx.cpp" "$ROOT/src/platform_win.cpp" "$ROOT/src/flac.cpp" \
     "$RAYLIB/lib/libraylib.web.a" \
     -sUSE_GLFW=3 -sGL_ENABLE_GET_PROC_ADDRESS -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4MB -sENVIRONMENT=web \
     -sEXPORTED_FUNCTIONS=_main,_WebLane,_WebSetActive,_WebAddSongs -sEXPORTED_RUNTIME_METHODS=FS,ccall \

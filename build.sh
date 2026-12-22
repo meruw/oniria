@@ -39,7 +39,7 @@ fi
 mkdir -p "$ROOT/build"
 g++ -std=c++17 -O2 -ffast-math -DNDEBUG -Wall -Wno-missing-field-initializers \
     -I"$RAYLIB/include" -I"$ROOT/third_party/dr_libs" \
-    "$ROOT/src/main.cpp" "$ROOT/src/analysis.cpp" "$ROOT/src/sfx.cpp" "$ROOT/src/platform_win.cpp" "$ROOT/src/flac.cpp" \
+    "$ROOT/src/main.cpp" "$ROOT/src/analysis.cpp" "$ROOT/src/melody.cpp" "$ROOT/src/sfx.cpp" "$ROOT/src/platform_win.cpp" "$ROOT/src/flac.cpp" \
     "$RAYLIB/lib/libraylib.a" \
     -lGL -lm -lpthread -ldl -lrt -lX11 \
     -o "$ROOT/build/oniria"

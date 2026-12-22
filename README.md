@@ -41,7 +41,7 @@ The cat walks by itself. All you do is press the right key when it reaches somet
 
 The arrow keys work too. `Esc` pauses and `F11` goes full screen.
 
-Every song becomes its own level. ONIRIA listens to it on your computer, finds the beat, and lays the path from the drums: a plain bar of kick and snare plays as hop, bat, hop, bat. The hills rise with the loud parts, you walk into a new place every half minute or so, and the sky turns from afternoon to night by the time the song ends. Your music never leaves your machine.
+Every song becomes its own level. ONIRIA listens to it on your computer, finds the beat, and lays the path from the drums: a plain bar of kick and snare plays as hop, bat, hop, bat. When someone sings or a lead takes over, the keys follow the melody instead, up and down with it. The hills rise with the loud parts, you walk into a new place every half minute or so, and the sky turns from afternoon to night by the time the song ends. Your music never leaves your machine.
 
 Pick how busy it gets:
 
@@ -203,7 +203,7 @@ That writes `build/web/oniria.js` and `oniria.wasm`, which the website serves fr
 ## How it works
 
 1. **Listening.** The song is decoded and analysed once: the game finds where sounds start in three frequency bands, then the beat, the bars, how intense each bar is and which parts repeat.
-2. **Charting.** Those sounds are snapped to the beat, and each kind always asks for the same action: deep thumps are hops, sharp cracks are bats, light sounds are swats.
+2. **Charting.** Those sounds are snapped to the beat, and each kind always asks for the same action: deep thumps are hops, sharp cracks are bats, light sounds are swats. The game also follows the voice or the lead, and in the phrases that belong to it the keys go up and down with the tune.
 3. **The world.** The hills follow the song's loudness, and the time of day follows its progress.
 4. **Timing.** Hits are judged against where the music really is, not against the frame rate.
 5. **Drawing.** Everything is flat-shaded low-poly triangles, lit on the CPU and drawn into a small pixel canvas.
@@ -215,6 +215,7 @@ The long version is in [docs/how-it-works.md](docs/how-it-works.md), and the sto
 ```
 src/main.cpp          game loop, renderer, UI
 src/analysis.cpp      onset detection, chart generation, demo track
+src/melody.cpp        following the voice or the lead
 src/sfx.cpp           synthesized sound effects
 src/platform_win.cpp  file and folder dialogs, keyboard input
 src/flac.cpp          FLAC decoding (dr_flac)
