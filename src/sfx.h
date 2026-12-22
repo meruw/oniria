@@ -1,7 +1,9 @@
 // Synthesized sound effects. Everything is generated at startup; there are no
-// audio files. The palette is soft (mallets, plucks and a music box, rounded
-// off with a low-pass filter and a short warm echo), with one crisp layer, the
-// snap, under every hit so that pressing a key feels like it landed.
+// audio files. Hits come in two sets. The drums are dry and quick, with all of
+// their weight in the first few hundredths of a second: a deep drum, a clap,
+// the rim of a drum, and a cymbal with a bell in it. The soft set is mallets
+// and plucks, rounded off with a low-pass filter and a short warm echo, with
+// one crisp layer, the snap, under every hit.
 #pragma once
 
 #include <vector>
@@ -20,6 +22,10 @@ enum Sfx {
     SFX_SNAP,        // a crisp wooden snap layered under every hit, so a key press lands
     SFX_TAP,         // a soft muted tap for a press with nothing to hit
     SFX_SQUEAK,      // the toy mouse taking off (Two Paws)
+    SFX_DON,         // the drum set, in the order of the four actions: a deep drum struck in the middle
+    SFX_CLAP,        // a clap over a snare
+    SFX_KA,          // a stick on the rim
+    SFX_CRASH,       // a cymbal with a bell in it, over a low drum
     SFX_COUNT
 };
 

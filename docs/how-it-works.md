@@ -224,13 +224,19 @@ raylib reports the first connected pad in a standard layout. While playing, its 
 
 ## Sound effects
 
-`src/sfx.cpp` builds its short sounds at startup from decaying sine partials: a marimba bar, a pitch-sliding "bloop", a kalimba tine, a small bell with two detuned fundamentals, a two-note music-box twinkle, a muted thud for misses, a music-box arpeggio for milestones and a menu tick. Each one goes through a low-pass filter around 5.5 kHz and gets a quiet, darker two-tap echo, which is what keeps them soft.
+`src/sfx.cpp` builds every sound at startup; there are no audio files. Hits come in two sets, chosen under Sound in the settings.
+
+The **drums** are the default: a deep drum for hops (a sine that falls from 280 to 128 Hz as it starts, with the skin's overtones and the knock of a stick), a clap over a snare for bats, the rim of a drum for swats and a thin cymbal with a small bell in it for bells. They have no echo and reach their peak within a millisecond, and a little saturation gives the deep ones overtones that small speakers can play. A key pressed with nothing in reach plays the same drum, softer.
+
+The **soft** set is the older one: a marimba bar, a pitch-sliding "bloop", a kalimba tine and a small bell, moved into the song's key, low-passed around 5.5 kHz with a quiet two-tap echo, over a crisp snap.
+
+How loud a hit is follows the song: its own level (that of its fuller moments) and the music's volume each count part of the way, so hits hold their own in a dense drop without drowning a quiet song. The song also steps back by up to 3 dB for a few hundredths of a second under each drum. Measured over seven songs at full volume, A-weighted, over the 60 ms after each hit, hits used to sit 11 to 19 dB below the music; they are now between level with it and 7 dB above, the most in the quietest song.
 
 They are mixed inside the same audio callback that plays the song, so they have the same latency as the music. The game thread only pushes small commands (sound, pitch, gain) onto a lock-free queue; up to sixteen voices are resampled and summed on the audio thread.
 
 A loud song with a few effects on top can pass full scale. The last step of the callback leaves everything below 0.8 untouched and eases anything above it towards 1.0 with a `tanh` curve, so peaks are rounded off instead of clipped flat.
 
-The hit sound's pitch depends on the streak: the first eight hits climb a major pentatonic scale, and from then on a fixed eight-note figure near the top keeps repeating, so a long streak sounds like a tune and never keeps rising. All four instruments share the same pitch, so two notes at once always sound in unison or an octave apart.
+A hit sounds the same however long the streak is. The tune belongs to the song; only the mouse in Two Paws climbs, in fifths and octaves, as it goes back and forth.
 
 ## Staying in time
 

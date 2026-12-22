@@ -68,6 +68,35 @@ void Finish(std::vector<float>& s, bool bright = false)
     }
 }
 
+// The drums stay as dry and as bright as they are made: only rounded off by a
+// little saturation, which also gives the deep ones something small speakers
+// can play, and levelled.
+void FinishDrum(std::vector<float>& s, float drive)
+{
+    float peak = 1e-6f;
+    for (float v : s) peak = std::max(peak, std::fabs(v));
+    const float top = std::tanh(drive);
+    const size_t fade = (size_t)(0.01 * kSfxRate);
+    for (size_t i = 0; i < s.size(); i++) {
+        const size_t left = s.size() - 1 - i;
+        s[i] = 0.95f * std::tanh(drive * s[i] / peak) / top * (left < fade ? (float)left / (float)fade : 1.0f);
+    }
+}
+
+// White noise between two corner frequencies, decaying at `decay` a second.
+struct Noise {
+    uint32_t seed;
+    float low = 0.0f, high = 0.0f;
+    float Next(double from, double to)
+    {
+        seed = seed * 1664525u + 1013904223u;
+        const float white = (float)(seed >> 8) * (2.0f / 16777216.0f) - 1.0f;
+        low += (white - low) * (float)(1.0 - std::exp(-kTau * to / kSfxRate));      // keeps what is below `to`
+        high += (low - high) * (float)(1.0 - std::exp(-kTau * from / kSfxRate));    // and takes away what is below `from`
+        return low - high;
+    }
+};
+
 std::vector<float> Buffer(double seconds) { return std::vector<float>((size_t)(seconds * kSfxRate), 0.0f); }
 
 const Partial kMarimba[] = { { 1.0, 1.0, 14.0 }, { 4.0, 0.26, 30.0 }, { 9.2, 0.05, 70.0 } };   // short tails: a touch, not a ringing note
@@ -204,7 +233,76 @@ void BuildSfx(std::vector<float> out[SFX_COUNT])
         }
     }
 
-    for (int i = 0; i < SFX_COUNT; i++) Finish(out[i], i == SFX_SNAP || i == SFX_TAP);
+    for (int i = 0; i < SFX_DON; i++) Finish(out[i], i == SFX_SNAP || i == SFX_TAP);
+
+    // Don: the skin gives way and springs back, so the note falls as it starts;
+    // over it the skin's own overtones and the knock of the stick.
+    out[SFX_DON] = Buffer(0.34);
+    {
+        std::vector<float>& s = out[SFX_DON];
+        Noise noise{ 7001u };
+        double phase[4] = {};
+        static const double kRatio[4] = { 1.0, 1.59, 2.30, 3.60 }, kAmp[4] = { 1.0, 0.50, 0.34, 0.22 }, kFade[4] = { 15.0, 30.0, 42.0, 60.0 };
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate, f = 128.0 + 150.0 * std::exp(-t * 60.0);
+            double v = 0.0;
+            for (int k = 0; k < 4; k++) { phase[k] += kTau * f * kRatio[k] / kSfxRate; v += kAmp[k] * std::sin(phase[k]) * std::exp(-t * kFade[k]); }
+            v += 1.5 * noise.Next(700.0, 3800.0) * std::exp(-t * 170.0);
+            s[i] = (float)(v * (1.0 - std::exp(-t / 0.0004)));
+        }
+        FinishDrum(s, 1.7f);
+    }
+
+    // Clap: a burst of noise with two shells ringing under it.
+    out[SFX_CLAP] = Buffer(0.22);
+    {
+        std::vector<float>& s = out[SFX_CLAP];
+        Noise noise{ 9103u };
+        double a = 0.0, b = 0.0;
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate;
+            a += kTau * (212.0 + 120.0 * std::exp(-t * 90.0)) / kSfxRate;
+            b += kTau * 415.0 / kSfxRate;
+            const double crack = std::exp(-t * 110.0) + 0.60 * std::exp(-t * 22.0);
+            s[i] = (float)((2.3 * noise.Next(850.0, 7500.0) * crack + 0.62 * std::sin(a) * std::exp(-t * 34.0) + 0.30 * std::sin(b) * std::exp(-t * 48.0)) * (1.0 - std::exp(-t / 0.0003)));
+        }
+        FinishDrum(s, 2.4f);
+    }
+
+    // Ka: dry wood, high and gone at once.
+    out[SFX_KA] = Buffer(0.13);
+    {
+        std::vector<float>& s = out[SFX_KA];
+        Noise noise{ 5501u };
+        double phase[3] = {};
+        static const double kFreq[3] = { 905.0, 1430.0, 2240.0 }, kAmp[3] = { 1.0, 0.72, 0.42 }, kFade[3] = { 46.0, 64.0, 95.0 };
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate;
+            double v = 0.0;
+            for (int k = 0; k < 3; k++) { phase[k] += kTau * kFreq[k] * (1.0 + 0.10 * std::exp(-t * 400.0)) / kSfxRate; v += kAmp[k] * std::sin(phase[k]) * std::exp(-t * kFade[k]); }
+            v += 1.3 * noise.Next(2200.0, 9000.0) * std::exp(-t * 240.0);
+            s[i] = (float)(v * (1.0 - std::exp(-t / 0.0002)));
+        }
+        FinishDrum(s, 2.4f);
+    }
+
+    // Crash: for the bells. A thin cymbal that opens out, a small bell and a drum under it.
+    out[SFX_CRASH] = Buffer(1.1);
+    {
+        std::vector<float>& s = out[SFX_CRASH];
+        Noise noise{ 3307u };
+        double drum = 0.0, bell = 0.0, bell2 = 0.0;
+        for (size_t i = 0; i < s.size(); i++) {
+            const double t = (double)i / kSfxRate;
+            drum += kTau * (118.0 + 130.0 * std::exp(-t * 60.0)) / kSfxRate;
+            bell += kTau * kC6 / kSfxRate;
+            bell2 += kTau * kC6 * 2.76 / kSfxRate;
+            const double shimmer = 0.9 * std::exp(-t * 60.0) + 0.42 * std::exp(-t * 6.5);
+            s[i] = (float)((1.5 * noise.Next(3600.0, 12000.0) * shimmer + 0.85 * std::sin(drum) * std::exp(-t * 20.0) + 0.30 * std::sin(bell) * std::exp(-t * 7.0) +
+                            0.12 * std::sin(bell2) * std::exp(-t * 14.0)) * (1.0 - std::exp(-t / 0.0004)));
+        }
+        FinishDrum(s, 1.4f);
+    }
 }
 
 float SfxStreakSemitones(int streak)
@@ -237,7 +335,7 @@ bool WriteWav(const char* path, const std::vector<float>& samples)
 
 bool WriteSfxFiles(const char* folder)
 {
-    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap", "squeak" };
+    static const char* kNames[SFX_COUNT] = { "hop", "bat", "swat", "ring", "twinkle", "miss", "milestone", "click", "purr", "snap", "tap", "squeak", "don", "clap", "ka", "crash" };
     std::vector<float> sfx[SFX_COUNT];
     BuildSfx(sfx);
     bool ok = true;
