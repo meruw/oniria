@@ -7,6 +7,9 @@
 #include <numeric>
 #include <set>
 #include <unordered_map>
+#ifndef __EMSCRIPTEN__
+#include <thread>
+#endif
 
 AnalysisDebug* gAnalysisDebug = nullptr;
 
@@ -35,6 +38,8 @@ struct Candidate {
     float centroid;   // spectral centroid of the energy that appeared, in FFT bins
     float tone = 0.0f;    // how clearly a sung or played note starts here, against what is going on around it; 0 when none does
     float pitch = 0.0f;   // that note's pitch, in octaves
+    float lead = 0.0f;    // how clearly a note of the leading line (see melody.h) starts here, about 1 for a clear one; 0 when none does
+    float leadPitch = 0.0f;   // and its pitch
 };
 
 float Percentile(std::vector<float> v, double p)
@@ -291,9 +296,70 @@ struct Picked {
     bool tune = false;      // a note of the tune (a voice, a piano, a lead) rather than a drum
     bool roll = false;      // one of the notes of the run that ends a build
     float pitch = 0.0f;     // for a note of the tune: how high it is, in octaves; 0 when unknown
+    bool  sung = false;     // it was picked for the melody, and its key follows the pitch
     bool shared = false;    // `prof` holds the sound at this place averaged over the bars that repeat it
     float prof[3] = {};
 };
+
+// Gives the notes of the melody their keys: low on the left, high on the
+// right, across all the keys of the difficulty. When the tune goes up the key
+// moves right, when it goes down it moves left, and a note repeated keeps its
+// key as long as that is not too fast to play. A melody has more notes than
+// there are keys, so where exactly on the keyboard it sits is weighed over the
+// whole line: the best way through is found by going over every choice.
+void FollowTune(const std::vector<Picked>& picked, int diff, double jack, std::vector<int>& action)
+{
+    const int keys = diff == DIFF_GENTLE ? 2 : diff == DIFF_NORMAL ? 3 : 4;
+    const size_t n = picked.size();
+    std::vector<size_t> line;
+    for (size_t i = 0; i < n; i++) if (picked[i].sung) line.push_back(i);
+    std::vector<std::array<int8_t, 4>> from(line.size());
+    std::array<float, 4> cost{};
+    std::vector<float> around;
+    size_t begin = 0;   // the first note of the line being worked on: a long rest begins a new one
+    auto close = [&](size_t end) {
+        int k = 0;
+        for (int j = 1; j < keys; j++) if (cost[(size_t)j] < cost[(size_t)k]) k = j;
+        for (size_t m = end; m-- > begin; ) { action[line[m]] = k; if (m > begin) k = from[m][(size_t)k]; }
+    };
+    for (size_t m = 0; m < line.size(); m++) {
+        const Picked& p = picked[line[m]];
+        // Where the note lies in the range the tune covers in the bars around it.
+        around.clear();
+        for (size_t q = m; q-- > 0 && p.time - picked[line[q]].time < 14.0; ) around.push_back(picked[line[q]].pitch);
+        for (size_t q = m; q < line.size() && picked[line[q]].time - p.time < 14.0; q++) around.push_back(picked[line[q]].pitch);
+        float lo = Percentile(around, 0.1), hi = Percentile(around, 0.9);
+        const float least = 4.0f / 12.0f;   // a tune on two or three notes is not stretched over the whole keyboard
+        if (hi - lo < least) { const float c = 0.5f * (lo + hi); lo = c - 0.5f * least; hi = c + 0.5f * least; }
+        const float where = std::clamp((p.pitch - lo) / (hi - lo), 0.0f, 1.0f) * (float)(keys - 1);
+        const bool fresh = m == begin || p.time - picked[line[m - 1]].time > 3.0;
+        if (fresh && m > begin) { close(m); begin = m; }
+        std::array<float, 4> next{};
+        for (int k = 0; k < keys; k++) {
+            float best = fresh ? 0.0f : 1e9f;
+            int come = 0;
+            for (int j = 0; j < keys && !fresh; j++) {
+                const float up = (p.pitch - picked[line[m - 1]].pitch) * 12.0f;   // semitones
+                float c = cost[(size_t)j];
+                if (std::fabs(up) < 0.5f) c += k == j ? 0.0f : 0.9f;
+                else {
+                    const int step = up > 0.0f ? k - j : j - k;
+                    c += step > 0 ? 0.12f * (float)std::max(0, step - 1) * (std::fabs(up) < 4.0f ? 2.0f : 1.0f) : step == 0 ? 1.0f : 2.4f;
+                }
+                if (line[m] == line[m - 1] + 1 && j == k && p.time - picked[line[m - 1]].time < jack) c += 3.0f;
+                if (c < best) { best = c; come = j; }
+            }
+            // Not on top of a drum that has just used, or is about to use, the same key.
+            const size_t i = line[m];
+            if (i > 0 && !picked[i - 1].sung && action[i - 1] == k && p.time - picked[i - 1].time < jack) best += 2.0f;
+            if (i + 1 < n && !picked[i + 1].sung && action[i + 1] == k && picked[i + 1].time - p.time < jack) best += 2.0f;
+            next[(size_t)k] = best + 0.15f * std::fabs((float)k - where);
+            from[m][(size_t)k] = (int8_t)come;
+        }
+        cost = next;
+    }
+    if (!line.empty()) close(line.size());
+}
 
 // Gives the picked notes their actions: by the kind of sound, the same sound
 // always asking for the same action (and the same place in bars that repeat
@@ -321,14 +387,14 @@ void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int di
         else bands.At(picked[i].frame, prof[i].data());
         const int cls = picked[i].role >= 0 ? picked[i].role : SoundClass(prof[i].data(), bands);
         action[i] = ActionFor(cls, diff, prof[i].data());
-        loose[i] = cls == 2 || picked[i].tune;
+        loose[i] = (cls == 2 || picked[i].tune) && !picked[i].sung;
         // A note of the tune is no drum, and a whole tune on one key is dull
         // and says nothing of the melody: it takes the two upper keys of the
         // difficulty by its pitch, the lower one when it is lower than the
         // note before it and the higher one otherwise (which is also where
         // the light sounds of the drums go), so the hands go up and down
         // with what is sung or played.
-        if (picked[i].tune && picked[i].pitch > 0.0f) {
+        if (picked[i].tune && picked[i].pitch > 0.0f && !picked[i].sung) {
             const int lower = diff == DIFF_GENTLE ? 0 : 1;
             const float third = 1.0f / 36.0f;   // a third of a semitone, in octaves
             const bool falls = picked[i].time - lastTuneAt <= 8.0 * beatLen && picked[i].pitch < lastPitch - third;   // after a long pause a new line starts: nothing to fall from
@@ -358,6 +424,7 @@ void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int di
             for (size_t i = 0; i < n; i++) if (loose[i]) action[i] = lowEnd(i) > split ? 0 : 1;
         }
     }
+    FollowTune(picked, diff, jack, action);
     // The run that ends a build, when it is too fast for one key (and on
     // Zoomies whenever it is a run at all), goes from paw to paw: bat, swat,
     // bat, swat. Kicks in it stay hops.
@@ -369,7 +436,7 @@ void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int di
         // next-best action. The one off the beat gives way, so that a kick on
         // the beat stays a hop whatever comes just before it.
         if (i == 0 || action[i] != action[i - 1] || picked[i].time - picked[i - 1].time >= jack) continue;
-        const size_t moved = picked[i].sub == 0 && picked[i - 1].sub != 0 ? i - 1 : i;
+        const size_t moved = picked[i].sung != picked[i - 1].sung ? (picked[i].sung ? i - 1 : i) : picked[i].sub == 0 && picked[i - 1].sub != 0 ? i - 1 : i;   // the tune keeps its key where it can
         const int before = moved > 0 && picked[moved].time - picked[moved - 1].time < jack ? action[moved - 1] : -1;
         if (diff == DIFF_GENTLE) { if (before != 1 - action[moved]) action[moved] = 1 - action[moved]; continue; }
         const float* v = prof[moved].data();
@@ -383,7 +450,7 @@ void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int di
         if (best >= 0) action[moved] = best;
     }
 
-    out.time.clear(); out.lane.clear(); out.hold.clear();
+    out.time.clear(); out.lane.clear(); out.hold.clear(); out.tune.clear();
     for (size_t i = 0; i < n; i++) {
         const Picked& p = picked[i];
         const double before = i > 0 ? p.time - picked[i - 1].time : 9.0, after = i + 1 < n ? picked[i + 1].time - p.time : 9.0;
@@ -391,7 +458,7 @@ void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int di
         // Bells ring on Zoomies when a long phrase opens and at the big
         // moments: together with a thump, in place of anything else at the
         // start of a phrase, and on top of whatever a big moment is.
-        const bool bell = diff == DIFF_INTENSE && (p.phraseStart || p.accent);
+        const bool bell = diff == DIFF_INTENSE && (p.phraseStart || p.accent) && !p.sung;
         int lane = action[i], second = -1;
         // A drop lands the way it does in the song: on the kick, and with
         // something on top of it where the difficulty has two at once.
@@ -400,16 +467,18 @@ void AssignActions(const std::vector<Picked>& picked, const Bands& bands, int di
         else if (bell) lane = 3;
         // Two at once without a bell: a thump with something light on the
         // first beat of a bar where the song is full, or at a big moment on Playful.
-        else if (lane == 0 && p.sub == 0 && before >= 0.24 && after >= 0.24) {
+        else if (lane == 0 && !p.sung && p.sub == 0 && before >= 0.24 && after >= 0.24) {
             const float* v = prof[i].data();
             if (diff == DIFF_INTENSE && p.chordOk && v[2] >= 1.0f && v[0] >= 1.0f) second = 2;
             if (diff == DIFF_NORMAL && p.accent) second = 2;
         }
         out.time.push_back(p.time);
         out.lane.push_back((uint8_t)lane);
+        out.tune.push_back(p.sung && !p.drop);
         if (second >= 0 && second != lane) {
             out.time.push_back(p.time);
             out.lane.push_back((uint8_t)second);
+            out.tune.push_back(0);
         }
     }
 }
@@ -677,6 +746,7 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
         float impact = 0.0f, rel = 0.0f;   // how far it rises above its surroundings, and that against the clearest onsets nearby
         float tone = 0.0f, trel = 0.0f;    // how clearly a sung or played note starts here, and that against the clearest such starts nearby
         float v[3] = {};                   // each band's rise, as Bands::At gives it
+        float lead = 0.0f, pitch = 0.0f;   // a note of the leading line that starts here, and how high the note here is
         bool crash = false;
     };
     // Triplet slots only for a song that uses them, and swung slots only for a
@@ -716,13 +786,16 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
         if ((r == 1 || r == 2) && dr < dq && (x != 1 && x != 5 ? true : dr <= dx)) { sub = 3 + r; dist = dr; }
         else if ((x == 1 || x == 5) && dx < dq) { sub = x == 1 ? 6 : 7; dist = dx; }
         else { sub = q; dist = dq; if (sub == 4) { beat++; sub = 0; } }
-        if (dist > std::min(0.04, period * 0.09)) continue;   // between grid lines: not part of the rhythm
+        // Between grid lines is not part of the rhythm. A voice is given a
+        // little more room: singers lean on the beat rather than sit on it.
+        if (dist > (cands[c].lead > 0.0f ? std::min(0.058, period * 0.125) : std::min(0.04, period * 0.09))) continue;
         const int key = beat * 8 + sub;
         auto it = slots.find(key);
         if (it == slots.end()) it = slots.emplace(key, Slot{ beat, sub, cands[c].strength, (int)c }).first;
         else if (cands[c].strength > it->second.strength) { it->second.strength = cands[c].strength; it->second.cand = (int)c; }
         // A note that starts here counts whichever onset the drums put on top of it.
-        it->second.tone = std::max(it->second.tone, cands[c].tone);
+        if (cands[c].tone > it->second.tone) { it->second.tone = cands[c].tone; if (it->second.lead <= 0.0f) it->second.pitch = cands[c].pitch; }
+        if (cands[c].lead > it->second.lead) { it->second.lead = cands[c].lead; it->second.pitch = cands[c].leadPitch; }
     }
     const double beatLen = 60.0 / std::max(40.0, song.bpm);
     auto slotTime = [&](const Slot& sl) {
@@ -812,6 +885,7 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
             for (Slot& sl : byGroup[(size_t)g]) {
                 sl.rel = sl.impact / ref;
                 sl.trel = sl.tone / refTone;
+                if (sl.lead > 0.0f) sl.trel = std::max(sl.trel, 0.7f + 0.4f * std::min(1.0f, sl.lead));   // it has been told from the rest already
             }
         }
     }
@@ -880,6 +954,40 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
             pl.impact += sl.impact;
             pl.tone += sl.trel;
             pl.have++;
+        }
+    }
+
+    // Who leads. A phrase in which someone sings, or a lead plays, follows
+    // that line: most of its notes are the melody's, over what is left of the
+    // drums, which keep the first beat. In the calm parts nearly all of them
+    // are. Where the line never stops in a loud part, every fourth phrase goes
+    // back to the drums, for a change of hands. The rest of the song belongs
+    // to the drums, with the odd note of whatever tune there is.
+    std::vector<float> tuneShare((size_t)groups, 0.3f);
+    std::vector<uint8_t> tuneLed((size_t)groups, 0);
+    auto isTune = [&](const Slot& sl) { return sl.pitch > 0.0f && sl.trel >= std::max(0.5f, kTune[diff]) && allowed(sl, false); };
+    {
+        int row = 0;
+        for (int g = 1; g < groups; ) {
+            int end = g + 1;
+            while (end < groups && end - g < 4 && sec.phraseFrom[(size_t)end] == sec.phraseFrom[(size_t)g]) end++;
+            float sings = 0.0f, loud = 0.0f;
+            int busy = 0;
+            for (int j = g; j < end; j++) {
+                int k = 0;
+                for (const Slot& sl : byGroup[(size_t)j]) k += sl.lead > 0.0f && isTune(sl);
+                sings += (float)k;
+                loud += full[(size_t)j];
+                busy += k > 0;
+            }
+            sings /= (float)(end - g);
+            loud /= (float)(end - g);
+            const float enough = std::min(1.5f, 0.75f / (float)beatLen);
+            if (sings >= enough && busy * 2 >= end - g) {
+                const bool drumsTurn = loud >= 0.7f && ++row % 4 == 0;
+                for (int j = g; j < end && !drumsTurn; j++) { tuneLed[(size_t)j] = 1; tuneShare[(size_t)j] = loud < 0.6f ? 0.9f : 0.72f; }
+            } else row = 0;
+            g = end;
         }
     }
 
@@ -1091,7 +1199,27 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
         // Every other phrase of a groove that is one sound over and over
         // leans on whatever else plays: that sound keeps the strong beats and
         // gives up the rest of its places to the other sounds, if they are clear.
-        const int lead = g > 0 && (sinceStart / 4) % 2 == 1 && left != 1 && left != 2 ? leadOf(fam) : -1;
+        const bool led = tuneLed[(size_t)g] != 0 && !step;
+        // A syllable just before the next bar must not take the place of what opens that bar.
+        double keepFree = 1e18;
+        if (led && g + 1 < groups)
+            for (const Slot& sl : byGroup[(size_t)g + 1])
+                if (sl.sub == 0 && inBar(sl.beat) == 0 && clearEnough(sl) && sl.rel >= 0.5f) keepFree = slotTime(sl) - kGap[diff] + 1e-6;
+        const int lead = g > 0 && !led && (sinceStart / 4) % 2 == 1 && left != 1 && left != 2 ? leadOf(fam) : -1;
+        // The notes of the melody that are played whatever the drums do: the
+        // clearest, as many as its share allows. A phrase it leads may hold
+        // more notes than the drums alone would ask for.
+        std::vector<std::pair<float, size_t>> tune;
+        for (size_t k = 0; k < list.size(); k++)
+            if (isTune(list[k]) && slotTime(list[k]) <= std::min(restFrom, keepFree)) tune.push_back({ -(list[k].trel + (list[k].lead > 0.0f ? 0.4f : 0.0f)) * (0.55f + 0.45f * metric(list[k])), k });
+        std::sort(tune.begin(), tune.end());
+        if (led) {
+            const float most = kPeakRate[diff] * 4.0f * (float)beatLen * (full[(size_t)g] < 0.6f ? 0.72f : 0.85f);
+            quota = std::max(quota, (int)std::min(most, (float)tune.size() / tuneShare[(size_t)g]));
+        }
+        const size_t mine = step ? 0 : std::min(tune.size(), (size_t)std::ceil(tuneShare[(size_t)g] * (float)quota - 0.25f));
+        std::vector<uint8_t> forTune(list.size(), 0);
+        for (size_t k = 0; k < mine; k++) forTune[tune[k].second] = 1;
 
         score.assign(list.size(), 0.0f);
         used.assign(list.size(), 0);
@@ -1106,7 +1234,7 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
             bool ok = clearEnough(sl) || (pl.clear * 2 > fam.members && sl.rel >= 0.5f * kClear[diff]);
             const bool onStep = step && sl.sub < 4 && (inBar(sl.beat) * 4 + sl.sub) % step == 0 && (rising || sl.rel >= (rolling ? 0.5f : 1.0f) * kStepClear);
             ok = ok || onStep;
-            if (slotTime(sl) > restFrom) ok = false;
+            if (slotTime(sl) > std::min(restFrom, keepFree)) ok = false;
             if (g > 0 && (sec.entry[(size_t)g] || sec.drop[(size_t)g]) && place == 0) { first = (int)k; ok = true; }
             if (!ok) { used[k] = 1; continue; }
             // The family's ranking, except where this bar has something the
@@ -1120,6 +1248,8 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
             }
             if (sl.crash) score[k] *= 1.5f;
             if (onStep) { score[k] += 10.0f; onSteps++; }
+            if (led && place == 0 && (pl.role == 0 || full[(size_t)g] >= 0.6f) && clearEnough(sl)) score[k] += 8.0f;   // what opens the bar
+            else if (forTune[k]) score[k] = 4.0f + 2.0f * sl.trel;
         }
         quota = std::max(quota, onSteps);
         auto take = [&](size_t k, bool opening) {
@@ -1145,7 +1275,10 @@ void BuildGridChart(const std::vector<Candidate>& cands, const Bands& bands, con
                 if (drumRoll && p.role != 0) { p.role = 1; p.tune = false; }
                 p.roll = left == 1;
             }
-            p.pitch = cand.tone > 0.0f ? cand.pitch : 0.0f;
+            p.pitch = sl.pitch;
+            // A note of the melody goes by its pitch, unless it opens the bar on a kick or lands with a crash.
+            p.sung = p.pitch > 0.0f && !step && !p.accent && !p.drop && (forTune[k] || (led && isTune(sl)) || (p.tune && sl.lead > 0.0f)) && !(place == 0 && pl.role == 0 && (!led || full[(size_t)g] >= 0.6f));
+            p.tune = p.tune || p.sung;
             p.shared = true;
             for (int b = 0; b < 3; b++) p.prof[b] = pl.v[b] / (float)pl.have;
             // Room on both sides of a section's first note, which may be two at once.
@@ -1230,7 +1363,7 @@ void BuildChart(const std::vector<Candidate>& cands, const Grid& grid, const Ban
     std::vector<float> weight(cands.size());
     for (size_t i = 0; i < cands.size(); i++) {
         const double t = cands[i].frame * frameSec + timeOffset;
-        weight[i] = cands[i].strength * GridWeight(grid, t, diff) * SectionWeight(grid, t);
+        weight[i] = (cands[i].strength + 1.2f * cands[i].lead) * GridWeight(grid, t, diff) * SectionWeight(grid, t);
     }
     std::vector<int> order(cands.size());
     std::iota(order.begin(), order.end(), 0);
@@ -1245,7 +1378,7 @@ void BuildChart(const std::vector<Candidate>& cands, const Grid& grid, const Ban
     for (int idx : order) {
         if (picked.size() >= target) break;
         const Candidate& c = cands[idx];
-        if (c.strength < kMinStrength[diff]) continue;
+        if (c.strength < kMinStrength[diff] && c.lead <= 0.0f) continue;
         if (weight[idx] < kMinStrength[diff] * 0.75f) break;
         int lo = std::max(0, c.frame - gapFrames + 1);
         int hi = std::min(lastFrame, c.frame + gapFrames - 1);
@@ -1263,6 +1396,7 @@ void BuildChart(const std::vector<Candidate>& cands, const Grid& grid, const Ban
     for (int idx : picked) {
         const Candidate& c = cands[(size_t)idx];
         notes.push_back(Picked{ std::max(0.0, c.frame * frameSec + timeOffset), c.frame, c.strength, 0, 0, -1, false });
+        if (c.lead > 0.0f) { notes.back().tune = notes.back().sung = true; notes.back().pitch = c.leadPitch; }
     }
     AssignActions(notes, bands, diff, 0.5, out);
 }
@@ -1297,37 +1431,46 @@ void ShapeChart(const SongAnalysis& song, int diff, Chart& c)
         const size_t i = (size_t)std::min(std::max(f, 0.0), (double)song.low.size() - 1.0);
         return song.low[i] + song.mid[i] + song.high[i];
     };
+    c.tune.resize(n, 0);
+    auto sustain = [&](double t) {   // how long the note of the leading line that starts here is held
+        double best = 0.07, held = 0.0;
+        for (auto it = std::lower_bound(song.lead.begin(), song.lead.end(), t - 0.07, [](const LeadNote& a, double v) { return a.time < v; }); it != song.lead.end() && it->time < t + 0.07; ++it)
+            if (std::fabs(it->time - t) < best) { best = std::fabs(it->time - t); held = it->end - t; }
+        return held;
+    };
     std::vector<uint8_t> drop(n, 0);
     const double len = std::clamp((song.bpm > 0.0 ? 60.0 / song.bpm : 0.55) * kBeatsLong[diff], 0.8, 1.5);
 
     for (double from = 4.0; from + kEvery[diff] < song.duration - 3.0; from += kEvery[diff]) {
         int best = -1;
         float bestScore = 0.0f;
+        double bestLen = len;
         for (size_t i = 0; i < n; i++) {
             const double t = c.time[i];
             if (t < from) continue;
             if (t >= from + kEvery[diff]) break;
             if (drop[i] || (i > 0 && c.time[i - 1] == t) || (i + 1 < n && c.time[i + 1] == t)) continue;   // not a chord
             if (t + len + 0.5 > song.duration) continue;
+            const double held = i < c.tune.size() && c.tune[i] ? sustain(t) : 0.0;   // a note of the melody that is held says so itself
             const float start = level(t + 0.06);
-            if (start < 0.5f) continue;
+            if (start < 0.5f && held < 0.7) continue;
             float least = start;
             for (double u = t + 0.15; u <= t + len; u += 0.05) least = std::min(least, level(u));
-            if (least < 0.55f * start) continue;   // the sound dies away: nothing to hold on to
+            if (least < 0.55f * start && held < 0.7) continue;   // the sound dies away: nothing to hold on to
             int lost = 0;
             bool opensBar = false;
-            for (size_t j = i + 1; j < n && c.time[j] < t + len + 0.3; j++) {
+            for (size_t j = i + 1; j < n && c.time[j] < t + (held >= 0.7 ? std::clamp(held, 0.8, 1.8) : len) + 0.3; j++) {
                 lost++;
                 const auto bar = std::lower_bound(song.bars.begin(), song.bars.end(), c.time[j] - 0.03);
                 opensBar = opensBar || (bar != song.bars.end() && *bar < c.time[j] + 0.03);
             }
             if (lost > kMayLose[diff] || opensBar) continue;
-            const float score = least / start + 0.2f * start - 0.15f * (float)lost;
-            if (best < 0 || score > bestScore) { best = (int)i; bestScore = score; }
+            const float score = held >= 0.7 ? 1.3f + 0.4f * (float)std::min(held, 1.8) - 0.15f * (float)lost : least / start + 0.2f * start - 0.15f * (float)lost;
+            if (best < 0 || score > bestScore) { best = (int)i; bestScore = score; bestLen = held >= 0.7 ? std::clamp(held, 0.8, 1.8) : len; }
         }
         if (best < 0) continue;
-        c.hold[best] = (float)len;
-        for (size_t j = (size_t)best + 1; j < n && c.time[j] < c.time[best] + len + 0.3; j++) drop[j] = 1;
+        c.hold[best] = (float)bestLen;
+        for (size_t j = (size_t)best + 1; j < n && c.time[j] < c.time[best] + bestLen + 0.3; j++) drop[j] = 1;
     }
 
     // Breathers.
@@ -1365,6 +1508,7 @@ void ShapeChart(const SongAnalysis& song, int diff, Chart& c)
         kept.time.push_back(c.time[i]);
         kept.lane.push_back(c.lane[i]);
         kept.hold.push_back(c.hold[i]);
+        kept.tune.push_back(c.tune[i]);
     }
     c = kept;
 }
@@ -1379,6 +1523,11 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
     const int dec = std::max(1, (int)std::lround(sampleRate / 22050.0));
     const size_t n = frames / (size_t)dec;
     if (n < (size_t)kFftSize * 8) return false;
+#ifndef __EMSCRIPTEN__
+    // The leading line does not depend on anything here, so it is looked for meanwhile.
+    std::vector<LeadNote>& lead = out.lead;
+    std::thread line([&lead, pcm, frames, channels, sampleRate] { lead = FindLead(pcm, frames, channels, sampleRate); });
+#endif
 
     // Only one analysis window of mono audio exists at a time; the song itself is read in place.
     const float scale = 1.0f / (32768.0f * (float)dec * (float)channels);
@@ -1539,7 +1688,7 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
                         const int k = (int)x;
                         gathered += kPartial[h - 1] * (step[(size_t)k] + (step[(size_t)k + 1] - step[(size_t)k]) * (x - (float)k));
                     }
-                    if (gathered > best) { best = gathered; tonePitch[c] = std::log2(f0); }
+                    if (gathered > best) { best = gathered; tonePitch[c] = std::log2(f0 * (float)binHz); }
                 }
             }
         }
@@ -1745,6 +1894,65 @@ bool AnalyzeSong(const int16_t* pcm, size_t frames, int channels, int sampleRate
             }
         }
     }
+    // The leading line, voice or instrument. Most of its notes start with an
+    // onset that is known already; a voice that slides in brings its own.
+#ifdef __EMSCRIPTEN__
+    out.lead = FindLead(pcm, frames, channels, sampleRate);
+#else
+    line.join();
+#endif
+    if (out.beats.size() >= 16) {
+        // A soft sound swells into its notes, and is heard as being in time
+        // although it peaks late. If the line sits off the sixteenths by about
+        // the same all through the song, that is how it is played, and it is
+        // taken off.
+        double x = 0.0, y = 0.0, step = 0.0;
+        int count = 0;
+        auto phase = [&](double t, double& period) {
+            const auto it = std::upper_bound(out.beats.begin(), out.beats.end(), t);
+            if (it == out.beats.begin() || it == out.beats.end()) return -1.0;
+            period = (*it - *(it - 1)) / 4.0;
+            return (t - *(it - 1)) / period;
+        };
+        for (const LeadNote& l : out.lead) {
+            double period = 0.0;
+            const double at = phase(l.time, period);
+            if (at < 0.0) continue;
+            x += std::cos(kTwoPi * at); y += std::sin(kTwoPi * at);
+            step += period;
+            count++;
+        }
+        if (count >= 40 && std::hypot(x, y) / count >= 0.18) {
+            const double late = std::clamp(std::atan2(y, x) / kTwoPi * step / count, -0.03, 0.07);
+            for (LeadNote& l : out.lead) { l.time -= late; l.end -= late; }
+        }
+    }
+    {
+        std::vector<float> clarity;
+        for (const LeadNote& l : out.lead) clarity.push_back(l.clarity);
+        const float usual = std::max(0.05f, Percentile(clarity, 0.75));
+        const size_t had = cands.size();
+        size_t at = 0;
+        for (const LeadNote& l : out.lead) {
+            const int f = (int)std::lround((l.time - noteOffset) / frameSec), reach = (int)std::lround(0.045 / frameSec);
+            if (f < 2 || f + 2 >= (int)nf) continue;
+            while (at < had && cands[at].frame < f - reach) at++;
+            size_t nearest = had;
+            float bestFit = -1.0f;
+            for (size_t j = at; j < had && cands[j].frame <= f + reach; j++) {   // the strongest one close by: where the syllable lands
+                const float fit = std::min(3.0f, cands[j].strength) * (1.0f - 0.6f * (float)std::abs(cands[j].frame - f) / (float)(reach + 1));
+                if (fit > bestFit) { bestFit = fit; nearest = j; }
+            }
+            if (nearest == had) { cands.push_back({ f, 1.2f, centroid[(size_t)f] }); nearest = cands.size() - 1; }
+            Candidate& c = cands[nearest];
+            const float lead = std::min(1.2f, l.clarity / usual);
+            if (lead <= c.lead) continue;
+            c.lead = lead;
+            c.leadPitch = l.pitch;
+        }
+        std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.frame < b.frame; });
+    }
+
     Grid grid;
     grid.song = &out;
     Bands bands;

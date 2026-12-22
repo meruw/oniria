@@ -676,8 +676,13 @@ static float SongLoudness(const int16_t* pcm, uint64_t frames, int sampleRate)
 static float HitLevel() { return powf(std::max(0.1f, gCfg.music / 10.0f), 0.35f) * std::clamp(powf(gSongLoud, 0.7f), 0.55f, 1.3f); }
 
 // The sound of a hit, for one of the four actions: `touch` is how good it was.
-static void PlayHit(int action, float touch, float semitones, float pan = 0.0f)
+static void PlayHit(int action, float touch, float semitones, float pan = 0.0f, bool tune = false)
 {
+    if (tune) {   // a note of the melody: the rim, a little higher the further right its key is, so it never fights the voice
+        static const float kStep[4] = { -4.0f, -1.0f, 2.0f, 5.0f };
+        if (gCfg.hitSet == 0) { const float level = touch * HitLevel(); PlaySfx(SFX_KA, kStep[action], level, pan, 0.2f * std::min(1.0f, level) * std::min(1.0f, gCfg.sfx / 7.0f)); return; }
+        action = 2;
+    }
     if (gCfg.hitSet == 0) {
         const float level = touch * HitLevel();
         PlaySfx(SFX_DON + action, 0.0f, level, pan, 0.34f * std::min(1.0f, level) * std::min(1.0f, gCfg.sfx / 7.0f) * (action == 0 || action == 3 ? 1.0f : 0.7f));
@@ -2455,6 +2460,8 @@ static void AppendAnalysis(SongAnalysis& all, const SongAnalysis& a, double offs
             all.charts[d].time.push_back(a.charts[d].time[i] + offset);
             all.charts[d].lane.push_back(a.charts[d].lane[i]);
             all.charts[d].hold.push_back(i < a.charts[d].hold.size() ? a.charts[d].hold[i] : 0.0f);
+            all.charts[d].tune.resize(all.charts[d].time.size(), 0);
+            all.charts[d].tune.back() = i < a.charts[d].tune.size() ? a.charts[d].tune[i] : 0;
         }
     }
     const size_t at = (size_t)std::max(0L, std::lround((offset + a.envOffset - all.envOffset) / all.hop));
@@ -2466,6 +2473,7 @@ static void AppendAnalysis(SongAnalysis& all, const SongAnalysis& a, double offs
         dst[k]->insert(dst[k]->end(), src[k]->begin(), src[k]->end());
     }
     const int barBase = (int)all.bars.size();
+    for (LeadNote l : a.lead) { l.time += offset; l.end += offset; all.lead.push_back(l); }
     for (double b : a.beats) all.beats.push_back(b + offset);
     for (double b : a.bars) all.bars.push_back(b + offset);
     all.barEnergy.insert(all.barEnergy.end(), a.barEnergy.begin(), a.barEnergy.end());
@@ -2923,7 +2931,9 @@ static Chart gPlayChart;   // what is played: the chart, less the second notes o
 // and cracks from the right, so a plain kick and snare alternates; light sounds
 // take the side the last toy did not, or now and then the same one again. Where
 // a stretch has only one kind of drum the beat decides instead: one and three on
-// the left, two and four on the right. Chords become one toy.
+// the left, two and four on the right. Where the melody leads, the paws go with
+// it: to the right when it goes up, to the left when it goes down. Chords become
+// one toy.
 //
 // The mouse visits every six to twelve seconds, where the music gives it a
 // reason: when it gets louder, before it changes, at the end of a phrase. It goes
@@ -2937,7 +2947,7 @@ static PawsChart BuildPawsChart(const SongAnalysis& song, int diff, const std::v
     static const double kSoon[DIFF_COUNT] = { 0.40, 0.20, 0.17 };    // the same paw is not asked again faster than this
     static const double kRest[DIFF_COUNT] = { 6.0, 5.0, 4.5 };       // between two visits of the mouse
     static const uint32_t kAgain[DIFF_COUNT] = { 0, 25, 45 };        // how many light sounds in a hundred stay on the same side
-    struct Toy { double time; int action, visit; };                  // visit: which of the mouse's, or -1
+    struct Toy { double time; int action, visit, tune; };            // visit: which of the mouse's, or -1; tune: the lane of a note of the melody, or -1
     struct Visit { std::vector<double> hits; double score; };
     const Chart& from = song.charts[diff];
     const std::vector<double>& beats = song.beats;
@@ -2946,7 +2956,7 @@ static PawsChart BuildPawsChart(const SongAnalysis& song, int diff, const std::v
 
     std::vector<Toy> toys;
     for (size_t i = 0; i < from.time.size(); i++)
-        if (toys.empty() || from.time[i] > toys.back().time + 1e-6) toys.push_back(Toy{ from.time[i], kLaneAction[diff][from.lane[i]], -1 });
+        if (toys.empty() || from.time[i] > toys.back().time + 1e-6) toys.push_back(Toy{ from.time[i], i < from.tune.size() && from.tune[i] ? (int)ACT_SWAT : kLaneAction[diff][from.lane[i]], -1, i < from.tune.size() && from.tune[i] ? (int)from.lane[i] : -1 });
     const std::vector<Toy> heard = toys;   // every sound the chart follows
     const auto soundAt = [&](double t) {   // what is heard there, or -1
         for (auto it = std::lower_bound(heard.begin(), heard.end(), t - 0.07, [](const Toy& toy, double v) { return toy.time < v; }); it != heard.end() && it->time < t + 0.07; ++it)
@@ -3041,7 +3051,7 @@ static PawsChart BuildPawsChart(const SongAnalysis& song, int diff, const std::v
                     if (toy.time > hits[k] + 0.22 && toy.time < hits[k + 1] - 0.22 && toy.time > kept + 0.22) { kept = toy.time; return false; }
             return true;
         }), toys.end());
-        for (double t : hits) toys.push_back(Toy{ t, soundAt(t), id });
+        for (double t : hits) toys.push_back(Toy{ t, soundAt(t), id, -1 });
         std::sort(toys.begin(), toys.end(), [](const Toy& a, const Toy& c) { return a.time < c.time; });
     }
 
@@ -3059,6 +3069,8 @@ static PawsChart BuildPawsChart(const SongAnalysis& song, int diff, const std::v
     out.next.assign(toys.size(), -1);
     double lastAt[2] = { -9.0, -9.0 };
     int last = 1, run = 0, visit = -1, visitLast = -1;   // sides: 0 left, 1 right
+    int tuneLane = -1, tuneSide = 1;                     // where the last note of the melody was
+    double tuneAt = -9.0;
     const double unit = song.bpm > 0.0 ? 5.0 / song.bpm : 0.001;   // a twelfth of a beat: beats are found to a few milliseconds, and those must not decide
     const auto since = [&](double t, int side) { return std::round((t - lastAt[side]) / unit) * unit + 1e-6; };
     for (int i = 0; i < (int)toys.size(); i++) {
@@ -3075,7 +3087,11 @@ static PawsChart BuildPawsChart(const SongAnalysis& song, int diff, const std::v
         } else {
             const size_t stretch = (size_t)w.bar / 8;
             const int drums = thumps[stretch] + cracks[stretch];
-            if (grid && drums >= 6 && std::max(thumps[stretch], cracks[stretch]) > drums * 3 / 4) {
+            if (toy.tune >= 0) {
+                side = tuneLane < 0 || toy.time - tuneAt > 3.0 ? (toy.tune >= 2 ? 1 : 0) : toy.tune > tuneLane ? 1 : toy.tune < tuneLane ? 0 : tuneSide;
+                tuneLane = toy.tune;
+                tuneAt = toy.time;
+            } else if (grid && drums >= 6 && std::max(thumps[stretch], cracks[stretch]) > drums * 3 / 4) {
                 if (w.sixteenth % 4 == 0) side = (w.sixteenth / 4) & 1;
                 else if (Hash(w.sixteenth, (int)stretch * 7 + 13) % 100 < kAgain[diff]) side = last;
             }
@@ -3083,6 +3099,7 @@ static PawsChart BuildPawsChart(const SongAnalysis& song, int diff, const std::v
             else if (toy.action == ACT_BAT) side = 1;
             else if (toy.action >= 0 && Hash(w.sixteenth, (int)stretch * 7 + 13) % 100 < kAgain[diff]) side = last;   // the same place in the bar does the same all through a stretch
             if ((since(toy.time, side) < kSoon[diff] || (side == last && run >= 4)) && since(toy.time, 1 - side) > since(toy.time, side) - (run >= 4 ? 9.0 : 0.0)) side = 1 - side;
+            if (toy.tune >= 0) tuneSide = side;
             if (toy.visit >= 0) { visit = toy.visit; visitLast = i; }
         }
         run = side == last ? run + 1 : 1;
@@ -3117,6 +3134,7 @@ static void StartGame()
             one.time.push_back(gPlayChart.time[i]);
             one.lane.push_back(gPlayChart.lane[i]);
             one.hold.push_back(i < gPlayChart.hold.size() ? gPlayChart.hold[i] : 0.0f);
+            one.tune.push_back(i < gPlayChart.tune.size() ? gPlayChart.tune[i] : 0);
         }
         gPlayChart = one;
     }
@@ -3383,7 +3401,7 @@ static void Judge(int note, double error, double t)
         PlayHit(PawSide(note) < 0 ? 0 : 1, 0.75f * touch, semitones, pan);
         PlaySfx(SFX_SWAT, semitones + kRallyPitch[std::min(rally, 4)], (gCfg.hitSet == 0 ? 3.2f : 1.6f) * HitLevel() * touch, pan);
         if (PawNextLive(note) >= 0) PlaySfx(SFX_SQUEAK, 1.5f * rally, 2.5f * HitLevel(), pan);
-    } else PlayHit(gPaws ? gPawSound[note] : action, touch, semitones, pan);   // with two paws, the sound the drum would have on a walk
+    } else PlayHit(gPaws ? gPawSound[note] : action, touch, semitones, pan, !gPaws && note < (int)gChart->tune.size() && gChart->tune[note]);   // with two paws, the sound the drum would have on a walk
 
     // The camera answers each action differently: it bounces with a hop,
     // lunges with a bat, tips with a swat and sways with a bell.
@@ -8018,6 +8036,23 @@ static int AnalyzeFile(const char* path)
     printf("%s: %.1f s, analyzed in %.0f ms\n", GetFileName(path), song.duration, took * 1000.0);
     static const char* kNote[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     printf("key %s %s (correlation %.2f)\n", kNote[song.keyTonic], song.keyMinor ? "minor" : "major", song.keyConfidence);
+    {   // the leading line: how much of it lies in the song's key (seven notes of twelve, so 58% would be chance) and on its sixteenths
+        static const bool kScale[2][12] = { { 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1 }, { 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0 } };
+        double all = 0.0, inKey = 0.0;
+        int near = 0, counted = 0;
+        for (const LeadNote& l : song.lead) {
+            const double len = std::min(1.0, l.end - l.time), midi = 69.0 + 12.0 * ((double)l.pitch - std::log2(440.0));
+            all += len;
+            if (kScale[song.keyMinor ? 1 : 0][((((int)std::lround(midi) - song.keyTonic) % 12) + 12) % 12]) inKey += len;
+            const auto it = std::upper_bound(song.beats.begin(), song.beats.end(), l.time);
+            if (it == song.beats.begin() || it == song.beats.end()) continue;
+            const double step = (*it - *(it - 1)) / 4.0, at = (l.time - *(it - 1)) / step;
+            counted++;
+            near += std::fabs(at - std::round(at)) < 0.25;
+        }
+        printf("melody %d notes (%.1f/s), %.0f%% of it in key, %.0f%% close to a sixteenth (half would be chance)\n", (int)song.lead.size(), song.lead.size() / song.duration,
+               all > 0.0 ? 100.0 * inKey / all : 0.0, counted ? 100.0 * near / counted : 0.0);
+    }
     printf("tempo %.2f bpm, confidence %.2f, %d beats, %d bars (first at %.3f s), %d repeat an earlier bar\n",
            song.bpm, song.beatConfidence, (int)song.beats.size(), (int)song.bars.size(), song.bars.empty() ? 0.0 : song.bars[0], repeats);
     for (int d = 0; d < DIFF_COUNT; d++) {
@@ -8034,16 +8069,19 @@ static int AnalyzeFile(const char* path)
                 onBeat += nearest < 0.03;
             }
         }
-        printf("%-8s %4d notes (%.2f/s), %d long, lanes %d/%d/%d/%d, %d%% on a beat\n", kDiffName[d], (int)c.time.size(),
-               c.time.size() / song.duration, holds, lanes[0], lanes[1], lanes[2], lanes[3], (int)(100.0 * onBeat / std::max<size_t>(1, c.time.size())));
+        int sung = 0;
+        for (uint8_t v : c.tune) sung += v;
+        printf("%-8s %4d notes (%.2f/s), %d of the melody, %d long, lanes %d/%d/%d/%d, %d%% on a beat\n", kDiffName[d], (int)c.time.size(),
+               c.time.size() / song.duration, sung, holds, lanes[0], lanes[1], lanes[2], lanes[3], (int)(100.0 * onBeat / std::max<size_t>(1, c.time.size())));
     }
     const bool pawsFine = CheckPaws(song);
     if (gDumpCharts) {
         if (FILE* f = fopen(gDumpCharts, "w")) {
             for (int d = 0; d < DIFF_COUNT; d++)
                 for (size_t i = 0; i < song.charts[d].time.size(); i++)
-                    fprintf(f, "%d\t%.4f\t%d\t%.3f\n", d, song.charts[d].time[i], kLaneAction[d][song.charts[d].lane[i]], song.charts[d].hold[i]);
+                    fprintf(f, "%d\t%.4f\t%d\t%.3f\t%d\n", d, song.charts[d].time[i], kLaneAction[d][song.charts[d].lane[i]], song.charts[d].hold[i], song.charts[d].tune[i]);
             for (double b : song.beats) fprintf(f, "beat\t%.4f\n", b);
+            for (const LeadNote& l : song.lead) fprintf(f, "lead\t%.4f\t%.4f\t%.3f\t%.3f\n", l.time, l.end, 69.0 + 12.0 * ((double)l.pitch - std::log2(440.0)), l.clarity);   // pitch as a MIDI note
             for (double b : song.bars) fprintf(f, "bar\t%.4f\n", b);
             fclose(f);
         }
@@ -8069,6 +8107,52 @@ static int AnalyzeFile(const char* path)
     return pawsFine ? 0 : 1;
 }
 
+// A sung line made up here, so every syllable is known, over drums and a held
+// chord: the line that is found has to be the one that was sung.
+static bool CheckMelody()
+{
+    const int rate = 44100;
+    const double beat = 0.5;
+    static const int kTune[16] = { 0, 3, 5, 7, 7, 5, 3, 2, 0, 0, 3, 7, 10, 7, 5, 3 };   // semitones above A3
+    std::vector<float> x((size_t)(rate * 26.0), 0.0f);
+    struct Sung { double time; float pitch; };
+    std::vector<Sung> sung;
+    uint32_t seed = 99u;
+    auto noise = [&seed] { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 8388608.0f - 1.0f; };
+    for (int k = 0; k < 48; k++) {
+        const double at = 1.0 + k * beat, len = beat * 0.92, f0 = 220.0 * std::exp2(kTune[k % 16] / 12.0);
+        sung.push_back({ at, (float)std::log2(f0) });
+        double phase = 0.0;
+        for (int i = 0; i < (int)(len * rate); i++) {
+            const double t = (double)i / rate, f = f0 * (1.0 + 0.008 * std::sin(2.0 * kPi * 5.5 * t) * std::min(1.0, t * 5.0));   // it wavers, and swells in
+            phase += 2.0 * kPi * f / rate;
+            const double shape = std::min(1.0, t / 0.03) * std::min(1.0, (len - t) / 0.04), vowel = k % 2 ? 0.8 : 0.3;
+            x[(size_t)(at * rate) + (size_t)i] += (float)(0.16 * shape * (std::sin(phase) + vowel * std::sin(2 * phase) + (1.0 - vowel) * std::sin(3 * phase) + 0.35 * std::sin(4 * phase) + 0.2 * std::sin(5 * phase)));
+        }
+        for (int i = 0; i < rate / 8; i++) {   // a kick or a snare on every beat
+            const double t = (double)i / rate;
+            x[(size_t)(at * rate) + (size_t)i] += (float)(k % 2 ? 0.3 * noise() * std::exp(-t * 30.0) : 0.6 * std::sin(2.0 * kPi * (50.0 * t + 3.0 * (1.0 - std::exp(-t * 40.0)))) * std::exp(-t * 14.0));
+        }
+    }
+    for (size_t i = 0; i < x.size(); i++) x[i] += (float)(0.05 * (std::sin(2.0 * kPi * 110.0 * i / rate) + std::sin(2.0 * kPi * 164.8 * i / rate)));
+    std::vector<int16_t> pcm(x.size() * 2);
+    for (size_t i = 0; i < x.size(); i++) pcm[2 * i] = pcm[2 * i + 1] = (int16_t)(std::clamp(x[i], -1.0f, 1.0f) * 32000.0f);
+    const std::vector<LeadNote> lead = FindLead(pcm.data(), x.size(), 2, rate);
+    int found = 0, inTune = 0;
+    double off = 0.0;
+    for (const Sung& s : sung)
+        for (const LeadNote& l : lead) {
+            if (std::fabs(l.time - s.time) > 0.06) continue;
+            found++;
+            off += std::fabs(l.time - s.time);
+            inTune += std::fabs(l.pitch - s.pitch) < 0.8f / 12.0f;
+            break;
+        }
+    const bool fine = found >= 43 && inTune >= 41 && (int)lead.size() <= 60;
+    printf("melody: %d of %d sung notes found, %d in tune, %.0f ms off on average, %d notes in all%s\n", found, (int)sung.size(), inTune, found ? off / found * 1000.0 : 0.0, (int)lead.size(), fine ? "" : "   FAILED");
+    return fine;
+}
+
 static int SelfTest()
 {
     std::vector<int16_t> pcm;
@@ -8088,6 +8172,7 @@ static int SelfTest()
         for (float v : sfx[i]) { peak = std::max(peak, (double)std::fabs(v)); energy += (double)v * v; }
         printf("sfx %-9s %4.0f ms  peak %.2f  rms %.3f\n", kSfxName[i], sfx[i].size() * 1000.0 / kSfxRate, peak, std::sqrt(energy / sfx[i].size()));
     }
+    if (!CheckMelody()) return 1;
     if (!CheckPaws(song)) return 1;
     const double grid = DemoSixteenthSeconds();
     {
@@ -8198,7 +8283,7 @@ int main(int argc, char** argv)
     // <audio file> [more files]       start with that song loaded; several make a long walk
     // --selftest [--verbose]          analysis and sound check, no window
     // --analyze <file> [--verbose] [--dump notes.tsv]
-    //                                 prints the tempo, bars and charts found in a song; --dump writes every note (difficulty, time, action, hold)
+    //                                 prints the tempo, bars and charts found in a song; --dump writes every note (difficulty, time, action, hold, 1 for the melody)
     // --list-folder <folder>          lists the songs "Add a folder" would find there
     // --sfx-demo <wav>                writes a short audition of the sound effects
     // --shot <png> [--view menu|ready|play|pause|results|wardrobe|settings] [--at <seconds>] [--size WxH]

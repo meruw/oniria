@@ -44,9 +44,29 @@ Each bar then gets a number of notes: 0.62, 1.05 or 1.75 per beat by difficulty,
 - a **crack** has strong mids, at least 60% of its lows (snare, clap, a struck chord; a snare on top of a kick counts as a crack): yarn to **bat**;
 - anything else is **light** (hi-hats, soft notes): a butterfly to **swat** on Playful and Zoomies, and on Cozy whichever of the two it is nearer.
 
-So the same sound always asks for the same action, and a song's patterns become patterns on the keys. On Zoomies the first beat of each four-bar phrase gets a **bell**: alongside the hop when it is a thump, instead of the note otherwise. The same key twice faster than 0.42, 0.21 or 0.135 s moves the second note to the sound's next-best action. A few strong beats where a thump and something light land together (up to 4% of the notes on Playful and 10% on Zoomies) become two at once, a log and a butterfly, always something on the ground with something in the air.
+So the same sound of the drums always asks for the same action (the melody goes by its pitch instead, see 4a), and a song's patterns become patterns on the keys. On Zoomies the first beat of each four-bar phrase gets a **bell**: alongside the hop when it is a thump, instead of the note otherwise. The same key twice faster than 0.42, 0.21 or 0.135 s moves the second note to the sound's next-best action. A few strong beats where a thump and something light land together (up to 4% of the notes on Playful and 10% on Zoomies) become two at once, a log and a butterfly, always something on the ground with something in the air.
 
 Lanes in the chart are the actions themselves; `kLaneAction` in `main.cpp` maps them through unchanged for the actions each difficulty uses. Songs with no steady beat fall back to the old way of picking notes (strongest onsets first, with a minimum gap and a density per second), but their actions are given the same way.
+
+### 4a. The melody
+
+Drums rise all at once and are easy to find. A voice swells, wavers, slides between notes and sings several syllables on one pitch, so `src/melody.cpp` follows it first and cuts it into notes afterwards:
+
+1. The song is thinned out to 11 kHz and seen through a 93 ms window every 10 ms. What the two channels do not share is taken away, since voices and leads are mixed to the middle and pads and echoes to the sides.
+2. Each spectral peak votes for the pitches it could be a harmonic of (the first ten, each counting 0.84 times the one before), over three octaves in quarters of a semitone.
+3. Dynamic programming finds the best path through those votes. Gliding is cheap and leaping is not. This is the idea of Salamon and Gomez's Melodia, much simplified.
+4. Where the path stands out it is being sung. It is cut where the pitch moves by about a semitone, where the sound swells again after a consonant, and where the vowel changes.
+5. The long window blurs when notes begin, so each start is found again through a 24 ms window that listens only to the harmonics of the note that is now known, less what sounds between them.
+
+If the whole line sits off the sixteenths by the same amount, as a soft lead that swells into its notes does, that is taken off.
+
+On eleven songs made for the purpose, with a synthesized voice over a full mix, it finds 85 to 97% of the syllables, 96 to 100% of those at the right pitch (leaving octaves aside), with starts spread over about 20 ms. On six real songs 88 to 100% of the line lies in the song's key, where chance would be 58%.
+
+**Who leads.** Phrases of four bars in which someone sings, or a lead plays, belong to the melody: about 70% of their notes are its (90% in calm parts), over what is left of the drums, which keep the first beat. Where it never stops in a loud part, every fourth phrase goes back to the drums. The number of notes stays about the same.
+
+**Which key.** Notes of the melody go low on the left and high on the right, across all the keys of the difficulty, so there a log is no longer always a kick. The key moves right when the tune goes up and left when it goes down, and a repeated note keeps its key. Since a tune has more notes than there are keys, `FollowTune` weighs the whole line at once and takes the cheapest way through. Held notes are the first choice for long notes, and last as long as they are held. In Two Paws the paws follow the tune in the same way.
+
+`--analyze` prints how much of the line is in key and on the beat, `--dump` marks the notes that belong to it, and `--selftest` sings a line of its own and checks that it is found.
 
 ### 4b. Long notes and breathers
 
