@@ -2,6 +2,24 @@
 
 Newest entries first.
 
+## 2026-12-22: levels that sing along
+
+The levels followed the drums and lost the tune. When I measured it on songs whose melody I knew note by note, the game heard most of it, but on Playful only about a third made it into the level, and the keys went up when the tune went up about as often as a coin toss.
+
+So now there's something that listens for the line you'd sing along to. A voice is much harder to find than a drum: it doesn't start with a bang, it swells, wavers and slides. The game follows it first, like a finger along a line, and then cuts it into syllables. The first try heard the right notes but a little early or late, so it goes back over each one with a sharper ear to find where it really starts.
+
+When someone sings, or a lead takes over, that part of the level belongs to the melody. The keys go right when it goes up and left when it goes down, and long notes last as long as the voice holds them. The drums keep the first beat of the bar and get their own parts back when the singing stops. There are about as many notes as before, they're just better ones: roughly 60% of the tune is there on Playful and over 80% on Zoomies. Two Paws follows it too.
+
+The levels have changed, so your old records were set on different ones.
+
+## 2026-12-22: drums you can feel
+
+You could hardly feel the hits. It turned out they really were buried: with the music all the way up they sat 11 to 19 decibels below it, and they were soft little notes to begin with.
+
+Hits are drums now: a deep one for logs, a clap for yarn, the rim of a drum for butterflies and a small cymbal for bells. They're about as loud as the music, they follow how loud each song is, and the song steps aside for a blink when one lands. Pressing a key with nothing there plays the drum as well, only softer.
+
+If you liked the old ones, they're still there. Pick Soft in the sound settings.
+
 ## 2026-12-21: your own songs in the browser
 <!-- picture: song-list.png -->
 
