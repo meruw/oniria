@@ -7,8 +7,8 @@
 <p align="center"><b>a cozy walk through your music</b></p>
 
 <p align="center">
-  Give it any song on your computer and a little cat goes for a walk along it.<br>
-  The drums put things in its way, and you press a key as the cat reaches each one.
+  A rhythm game where a little cat walks through your own songs.<br>
+  The drums put logs and balls of yarn in its way, and you press a key as it reaches each one.
 </p>
 
 <p align="center">
